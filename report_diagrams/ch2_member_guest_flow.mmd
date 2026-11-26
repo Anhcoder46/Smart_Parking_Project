@@ -1,0 +1,17 @@
+flowchart TD
+    S["Biển số hợp lệ Regex VN + Khuôn mặt YuNet/SFace"] --> G{"Hướng cổng?"}
+    G -- "CỔNG VÀO (Entry)" --> Q["Truy vấn registered_users"]
+    Q --> R{"Tìm thấy trong DB?"}
+    R -- "Có & is_active = False" --> B["Từ chối: Tài khoản bị khóa<br/>Gửi ALERT_BEEP (5s)"]
+    R -- "Có & is_active = True<br/>(THÀNH VIÊN)" --> M["So khớp SFace với ảnh hồ sơ<br/>(face-id-images)"]
+    M --> MC{"d_cos <= 0.637?"}
+    MC -- "Khớp" --> OK1["Tạo phiên (role=member) & parking_logs<br/>Gửi OPEN_BARRIER (mở 3s)"]
+    MC -- "Sai mặt" --> AL1["Ghi FACE_MISMATCH<br/>Gửi ALERT_BEEP (5s)"]
+    R -- "Không có trong DB<br/>(KHÁCH VÃNG LAI)" --> GU["Chụp ảnh mặt lưu parking-images<br/>Tạo phiên (role=guest)<br/>Gửi OPEN_BARRIER (mở 3s)"]
+    G -- "CỔNG RA (Exit)" --> EX["Tìm phiên active trong parking_sessions"]
+    EX --> EXF{"Có phiên mở?"}
+    EXF -- "Không" --> NO["Báo lỗi: Không có phiên mở<br/>Giữ đóng barie"]
+    EXF -- "Có" --> EC["So khớp SFace với ảnh mặt lúc vào<br/>(session.face_image_path)"]
+    EC --> ECC{"d_cos <= 0.637?"}
+    ECC -- "Khớp" --> OK2["Gọi parking_check_out (miễn phí)<br/>Đóng phiên & Gửi OPEN_BARRIER"]
+    ECC -- "Sai mặt" --> AL2["Cảnh báo nghi vấn trộm xe<br/>Ghi FACE_MISMATCH & Gửi ALERT_BEEP"]

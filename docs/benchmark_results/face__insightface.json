@@ -1,0 +1,36 @@
+{
+  "group": "face",
+  "tool": "insightface",
+  "env": {
+    "python": "3.13.0",
+    "os": "Windows-11-10.0.26200-SP0",
+    "cpu": "Intel64 Family 6 Model 154 Stepping 3, GenuineIntel",
+    "cpu_logical": 20,
+    "ram_gb": 7.7,
+    "torch": null
+  },
+  "metrics": {
+    "detected": "8/8",
+    "metric": "cosine",
+    "threshold": 0.65,
+    "note": "buffalo_l (SCRFD + ArcFace R50), CPU, ngưỡng cosine 0.35",
+    "genuine_pairs": 4,
+    "impostor_pairs": 12,
+    "accuracy_at_threshold": 1.0,
+    "false_accept": 0,
+    "false_reject": 0,
+    "rank1_identification": "4/4",
+    "genuine_dist_max": 0.001,
+    "impostor_dist_min": 0.932,
+    "separable": true,
+    "init_s": 104.77,
+    "ram_load_mb": 323.0,
+    "ms_median": 1717.1,
+    "ms_p95": 2117.3,
+    "fps": 0.58,
+    "cpu_cores_used": 18.77,
+    "rss_peak_mb": 568.0,
+    "n_calls": 40
+  },
+  "status": "ok"
+}

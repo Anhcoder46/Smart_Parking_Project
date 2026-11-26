@@ -1,0 +1,36 @@
+{
+  "group": "face",
+  "tool": "deepface",
+  "env": {
+    "python": "3.13.0",
+    "os": "Windows-11-10.0.26200-SP0",
+    "cpu": "Intel64 Family 6 Model 154 Stepping 3, GenuineIntel",
+    "cpu_logical": 20,
+    "ram_gb": 7.7,
+    "torch": null
+  },
+  "metrics": {
+    "detected": "8/8",
+    "metric": "cosine",
+    "threshold": 0.68,
+    "note": "DeepFace ArcFace + detector opencv(Haar), ngưỡng cosine 0.68",
+    "genuine_pairs": 4,
+    "impostor_pairs": 12,
+    "accuracy_at_threshold": 0.75,
+    "false_accept": 4,
+    "false_reject": 0,
+    "rank1_identification": "4/4",
+    "genuine_dist_max": 0.013,
+    "impostor_dist_min": 0.529,
+    "separable": true,
+    "init_s": 12.43,
+    "ram_load_mb": 244.0,
+    "ms_median": 160.4,
+    "ms_p95": 173.7,
+    "fps": 6.24,
+    "cpu_cores_used": 4.75,
+    "rss_peak_mb": 722.0,
+    "n_calls": 40
+  },
+  "status": "ok"
+}

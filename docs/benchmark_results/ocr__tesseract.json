@@ -1,0 +1,82 @@
+{
+  "group": "ocr",
+  "tool": "tesseract",
+  "env": {
+    "python": "3.13.0",
+    "os": "Windows-11-10.0.26200-SP0",
+    "cpu": "Intel64 Family 6 Model 154 Stepping 3, GenuineIntel",
+    "cpu_logical": 20,
+    "ram_gb": 7.7,
+    "torch": null
+  },
+  "metrics": {
+    "per_set": {
+      "1 dòng/clean": {
+        "exact": "8/8",
+        "exact_rate": 1.0,
+        "cer": 0.0,
+        "errors": []
+      },
+      "1 dòng/dark": {
+        "exact": "4/8",
+        "exact_rate": 0.5,
+        "cer": 0.094,
+        "errors": [
+          "59H24953->B9H24953",
+          "30E25386->BOE25386"
+        ]
+      },
+      "1 dòng/blur": {
+        "exact": "8/8",
+        "exact_rate": 1.0,
+        "cer": 0.0,
+        "errors": []
+      },
+      "1 dòng/tilt": {
+        "exact": "2/8",
+        "exact_rate": 0.25,
+        "cer": 0.297,
+        "errors": [
+          "30E25386->025386",
+          "43B83086->43883086"
+        ]
+      },
+      "2 dòng (tổng hợp)/clean": {
+        "exact": "3/4",
+        "exact_rate": 0.75,
+        "cer": 0.25,
+        "errors": [
+          "59H24953->∅"
+        ]
+      },
+      "2 dòng (tổng hợp)/dark": {
+        "exact": "0/4",
+        "exact_rate": 0.0,
+        "cer": 1.0,
+        "errors": [
+          "30E25386->∅",
+          "43B83086->∅"
+        ]
+      },
+      "2 dòng (tổng hợp)/tilt": {
+        "exact": "1/4",
+        "exact_rate": 0.25,
+        "cer": 0.156,
+        "errors": [
+          "30E25386->20E25386",
+          "43B83086->13833086"
+        ]
+      }
+    },
+    "overall_exact_rate": 0.591,
+    "init_s": 1.38,
+    "ram_load_mb": 35.0,
+    "ms_median": 97.9,
+    "ms_p95": 121.6,
+    "fps": 10.21,
+    "cpu_cores_used": 0.08,
+    "rss_peak_mb": 96.0,
+    "n_calls": 40
+  },
+  "status": "ok"
+}

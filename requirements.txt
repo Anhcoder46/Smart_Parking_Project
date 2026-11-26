@@ -1,0 +1,8 @@
+pyserial>=3.5
+opencv-python>=4.10
+fast-plate-ocr>=1.0.0
+onnxruntime>=1.18.0
+ultralytics>=8.4.202
+numpy>=1.26
+supabase>=2.0.0
+python-dotenv>=1.0.0

@@ -1,0 +1,34 @@
+{
+  "group": "plate",
+  "tool": "yolo26_project_best",
+  "env": {
+    "python": "3.13.0",
+    "os": "Windows-11-10.0.26200-SP0",
+    "cpu": "Intel64 Family 6 Model 154 Stepping 3, GenuineIntel",
+    "cpu_logical": 20,
+    "ram_gb": 7.7,
+    "torch": "2.14.1+cpu",
+    "torch_cuda": false
+  },
+  "metrics": {
+    "arch": "yolo26n (đã train sẵn của dự án)",
+    "epochs": 0,
+    "params_m": null,
+    "gflops": null,
+    "train_s": null,
+    "map50": 0.783,
+    "map50_95": 0.437,
+    "precision": 0.876,
+    "recall": 0.75,
+    "mean_iou": 0.0,
+    "hit_iou50": "0/4",
+    "ram_load_mb": 17.0,
+    "ms_median": 31.9,
+    "ms_p95": 37.1,
+    "fps": 31.32,
+    "cpu_cores_used": 7.64,
+    "rss_peak_mb": 418.0,
+    "n_calls": 20
+  },
+  "status": "ok"
+}

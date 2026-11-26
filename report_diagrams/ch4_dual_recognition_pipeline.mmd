@@ -1,0 +1,26 @@
+flowchart TD
+    IN["ESP32-S3 CAM (HTTP MJPEG :81)<br/>Chuẩn hóa khung hình 640×480 + Bù sáng thích ứng<br/>(Adaptive Gamma LUT + CLAHE kênh L)"]
+
+    subgraph A["Nhánh A: Phát hiện & Đọc biển số"]
+        A1["YOLO26n (fine-tune best.pt)<br/>Phát hiện vùng biển số (conf ≥ 0,20)"]
+        A2["Tiền xử lý preprocess_for_ocr<br/>Bicubic Resize + 2 biến thể (RGB gốc & LAB-CLAHE)"]
+        A3["FastPlateOCR (ONNX · cct-s-v1-global-model)<br/>Đọc biển 1 & 2 dòng · Dừng sớm (conf ≥ 0,70)"]
+        A4["Chuẩn hóa & Kiểm tra định dạng<br/>normalize_plate · STRICT_PLATE_REGEX · Vote Lock"]
+        A1 --> A2 --> A3 --> A4
+    end
+
+    subgraph B["Nhánh B: Phát hiện & Xác thực khuôn mặt"]
+        B1["OpenCV YuNet (ONNX · score ≥ 0,60)<br/>Phát hiện khuôn mặt & căn chỉnh (alignCrop)"]
+        B2["OpenCV SFace (ONNX)<br/>Trích xuất vector đặc trưng 128 chiều"]
+        B3["So khớp sinh trắc học<br/>Khoảng cách Cosine (≤ 0,637) với ảnh hồ sơ / phiên vào"]
+        B1 --> B2 --> B3
+    end
+
+    DEC["Hợp nhất quyết định (GateProcessor) & Đối chiếu Supabase<br/>registered_users · parking_sessions · RPC check-in/check-out · Storage"]
+    OUT["Xuất lệnh UART 115200 baud → Arduino Uno R3<br/>Hợp lệ: OPEN_BARRIER/OPEN (Servo D9: 90°, tự đóng 3.000 ms)<br/>Cảnh báo: ALERT_BEEP/ALARM (Giữ đóng + Buzzer D8 kêu 5.000 ms)"]
+
+    IN --> A1
+    IN --> B1
+    A4 --> DEC
+    B3 --> DEC
+    DEC --> OUT

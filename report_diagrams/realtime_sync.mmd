@@ -1,0 +1,19 @@
+sequenceDiagram
+  participant AI as Python AI (dual_camera.py)
+  participant DB as Supabase PostgreSQL & Storage
+  participant RT as Supabase Realtime (WebSocket)
+  participant API as Express Backend (/api/dashboard)
+  participant UI as Web Dashboard (React 18 + Vite)
+
+  AI->>DB: Upload ảnh mặt (parking-images) + RPC parking_check_in / check_out
+  opt Sai khuôn mặt tại cổng
+    AI->>DB: Insert system_logs (action_type = 'FACE_MISMATCH')
+  end
+  DB-->>RT: Phát sự kiện WAL (publication supabase_realtime)
+  RT-->>UI: Đẩy sự kiện kênh parking-live-dashboard (parking_sessions, parking_logs)
+  RT-->>UI: Đẩy sự kiện kênh system-notifications (system_logs)
+  UI->>UI: Debounce 250 ms (dự phòng polling 15s + backoff)
+  UI->>API: GET /api/dashboard (Authorization: Bearer JWT)
+  API->>DB: Xác thực requireAdmin + 6 truy vấn song song + tạo Signed URL (3600s)
+  DB-->>API: Thống kê sức chứa, 30 nhật ký mới nhất & Signed URL
+  API-->>UI: Trả JSON cập nhật KPI, bảng lịch sử & cảnh báo

@@ -1,0 +1,75 @@
+{
+  "group": "ocr",
+  "tool": "easyocr",
+  "env": {
+    "python": "3.13.0",
+    "os": "Windows-11-10.0.26200-SP0",
+    "cpu": "Intel64 Family 6 Model 154 Stepping 3, GenuineIntel",
+    "cpu_logical": 20,
+    "ram_gb": 7.7,
+    "torch": "2.14.1+cpu",
+    "torch_cuda": false
+  },
+  "metrics": {
+    "per_set": {
+      "1 dòng/clean": {
+        "exact": "8/8",
+        "exact_rate": 1.0,
+        "cer": 0.0,
+        "errors": []
+      },
+      "1 dòng/dark": {
+        "exact": "8/8",
+        "exact_rate": 1.0,
+        "cer": 0.0,
+        "errors": []
+      },
+      "1 dòng/blur": {
+        "exact": "2/8",
+        "exact_rate": 0.25,
+        "cer": 0.094,
+        "errors": [
+          "30E25386->30EK25386",
+          "43B83086->43883086"
+        ]
+      },
+      "1 dòng/tilt": {
+        "exact": "6/8",
+        "exact_rate": 0.75,
+        "cer": 0.031,
+        "errors": [
+          "59H24953->E9H24953",
+          "59H24953->E9H24953"
+        ]
+      },
+      "2 dòng (tổng hợp)/clean": {
+        "exact": "4/4",
+        "exact_rate": 1.0,
+        "cer": 0.0,
+        "errors": []
+      },
+      "2 dòng (tổng hợp)/dark": {
+        "exact": "4/4",
+        "exact_rate": 1.0,
+        "cer": 0.0,
+        "errors": []
+      },
+      "2 dòng (tổng hợp)/tilt": {
+        "exact": "4/4",
+        "exact_rate": 1.0,
+        "cer": 0.0,
+        "errors": []
+      }
+    },
+    "overall_exact_rate": 0.818,
+    "init_s": 10.73,
+    "ram_load_mb": 273.0,
+    "ms_median": 136.7,
+    "ms_p95": 488.3,
+    "fps": 7.31,
+    "cpu_cores_used": 13.66,
+    "rss_peak_mb": 589.0,
+    "n_calls": 40
+  },
+  "status": "ok"
+}

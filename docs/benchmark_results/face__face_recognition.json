@@ -1,0 +1,37 @@
+{
+  "group": "face",
+  "tool": "face_recognition",
+  "env": {
+    "python": "3.13.0",
+    "os": "Windows-11-10.0.26200-SP0",
+    "cpu": "Intel64 Family 6 Model 154 Stepping 3, GenuineIntel",
+    "cpu_logical": 20,
+    "ram_gb": 7.7,
+    "torch": "2.14.1+cpu",
+    "torch_cuda": false
+  },
+  "metrics": {
+    "detected": "8/8",
+    "metric": "euclid",
+    "threshold": 0.65,
+    "note": "HOG, upsample=2, ngưỡng dự án 0.65",
+    "genuine_pairs": 4,
+    "impostor_pairs": 12,
+    "accuracy_at_threshold": 0.375,
+    "false_accept": 10,
+    "false_reject": 0,
+    "rank1_identification": "4/4",
+    "genuine_dist_max": 0.0,
+    "impostor_dist_min": 0.459,
+    "separable": true,
+    "init_s": 2.33,
+    "ram_load_mb": 118.0,
+    "ms_median": 647.6,
+    "ms_p95": 872.3,
+    "fps": 1.54,
+    "cpu_cores_used": 0.98,
+    "rss_peak_mb": 277.0,
+    "n_calls": 40
+  },
+  "status": "ok"
+}

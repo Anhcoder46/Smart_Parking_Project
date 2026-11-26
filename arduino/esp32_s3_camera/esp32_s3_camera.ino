@@ -1,0 +1,274 @@
+#include <Arduino.h>
+#include <WiFi.h>
+#include "esp_camera.h"
+#include "esp_idf_version.h"
+#include "esp_task_wdt.h"
+#include "esp_wifi.h"
+
+#include "board_config.h"
+#include "wifi_credentials.h"
+
+void startCameraServer();
+void setupLedFlash();
+
+// ============================================================================
+// THONG SO WATCHDOG & TU PHUC HOI WI-FI
+// ============================================================================
+constexpr uint32_t WDT_TIMEOUT_SECONDS = 15;
+constexpr uint32_t WIFI_CONNECT_TIMEOUT_MS = 25000;
+constexpr uint32_t WIFI_CHECK_INTERVAL_MS = 5000;
+constexpr uint32_t WIFI_REBOOT_TIMEOUT_MS = 60000;
+
+static unsigned long last_wifi_check_ms = 0;
+static unsigned long wifi_disconnected_since_ms = 0;
+
+static bool wdt_enabled = false;
+
+static void initWatchdog() {
+#if ESP_IDF_VERSION_MAJOR >= 5
+  esp_task_wdt_config_t wdt_config = {
+      .timeout_ms = WDT_TIMEOUT_SECONDS * 1000,
+      .idle_core_mask = 0,
+      .trigger_panic = true,
+  };
+  esp_err_t err = esp_task_wdt_init(&wdt_config);
+  if (err == ESP_ERR_INVALID_STATE) {
+    // Watchdog da duoc Arduino-ESP32 Core 3.x khoi tao san -> chi can cau hinh lai timeout
+    err = esp_task_wdt_reconfigure(&wdt_config);
+  }
+#else
+  esp_err_t err = esp_task_wdt_init(WDT_TIMEOUT_SECONDS, true);
+#endif
+  if (err == ESP_OK || err == ESP_ERR_INVALID_STATE) {
+    esp_err_t add_err = esp_task_wdt_add(nullptr);
+    wdt_enabled = (add_err == ESP_OK || add_err == ESP_ERR_INVALID_STATE);
+    Serial.printf("[WDT] Da bat Hardware Watchdog (%u giay).\n", WDT_TIMEOUT_SECONDS);
+  } else {
+    Serial.printf("[WDT WARN] Khong khoi tao duoc Watchdog (0x%x).\n", err);
+  }
+}
+
+static inline void feedWatchdog() {
+  if (wdt_enabled) {
+    esp_task_wdt_reset();
+  }
+}
+
+static bool connectWiFi() {
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);           // Tat che do tiet kiem dien Wi-Fi (chong giat lag & timeout)
+  WiFi.setAutoReconnect(true);
+  WiFi.setTxPower(WIFI_POWER_15dBm);  // Muc 15 dBm: du manh trong nha, giam sut ap (brownout) so voi 19.5 dBm
+  esp_wifi_set_ps(WIFI_PS_NONE);  // Tat Power Save o tang ESP-IDF
+
+  if (CAMERA_USE_STATIC_IP) {
+    if (!WiFi.config(CAMERA_STATIC_IP, CAMERA_GATEWAY, CAMERA_SUBNET, CAMERA_PRIMARY_DNS)) {
+      Serial.println("[WIFI WARN] Khong ap dung duoc IP tinh, chuyen sang DHCP.");
+    }
+  }
+
+  Serial.printf("[WIFI] Dang ket noi '%s' (%s)", CAMERA_WIFI_SSID, CAMERA_ROLE_NAME);
+  WiFi.begin(CAMERA_WIFI_SSID, CAMERA_WIFI_PASSWORD);
+
+  const uint32_t startedAt = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - startedAt < WIFI_CONNECT_TIMEOUT_MS) {
+    feedWatchdog();
+    delay(300);
+    Serial.print(".");
+  }
+  Serial.println();
+
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.println("[WIFI ERROR] Het thoi gian ket noi Wi-Fi!");
+    return false;
+  }
+
+  Serial.printf("[WIFI] Da ket noi! IP: %s | RSSI: %d dBm\n",
+                WiFi.localIP().toString().c_str(), WiFi.RSSI());
+  wifi_disconnected_since_ms = 0;
+  return true;
+}
+
+static void maintainWiFi() {
+  const unsigned long now = millis();
+  if (now - last_wifi_check_ms < WIFI_CHECK_INTERVAL_MS) {
+    return;
+  }
+  last_wifi_check_ms = now;
+
+  if (WiFi.status() == WL_CONNECTED) {
+    wifi_disconnected_since_ms = 0;
+    return;
+  }
+
+  if (wifi_disconnected_since_ms == 0) {
+    wifi_disconnected_since_ms = now;
+    Serial.println("[WIFI WARN] Mat ket noi Wi-Fi! Dang tu dong ket noi lai...");
+  }
+
+  WiFi.disconnect(false);
+  WiFi.reconnect();
+
+  if (now - wifi_disconnected_since_ms >= WIFI_REBOOT_TIMEOUT_MS) {
+    Serial.println("[WIFI ERROR] Mat Wi-Fi qua 60 giay -> Tu dong khoi dong lai mach!");
+    ESP.restart();
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+  Serial.setDebugOutput(false);
+  delay(300);
+  Serial.printf("\n=== KHOI DONG %s ===\n", CAMERA_ROLE_NAME);
+
+  initWatchdog();
+
+  camera_config_t config = {};
+  config.ledc_channel = LEDC_CHANNEL_0;
+  config.ledc_timer = LEDC_TIMER_0;
+  config.pin_d0 = Y2_GPIO_NUM;
+  config.pin_d1 = Y3_GPIO_NUM;
+  config.pin_d2 = Y4_GPIO_NUM;
+  config.pin_d3 = Y5_GPIO_NUM;
+  config.pin_d4 = Y6_GPIO_NUM;
+  config.pin_d5 = Y7_GPIO_NUM;
+  config.pin_d6 = Y8_GPIO_NUM;
+  config.pin_d7 = Y9_GPIO_NUM;
+  config.pin_xclk = XCLK_GPIO_NUM;
+  config.pin_pclk = PCLK_GPIO_NUM;
+  config.pin_vsync = VSYNC_GPIO_NUM;
+  config.pin_href = HREF_GPIO_NUM;
+  config.pin_sccb_sda = SIOD_GPIO_NUM;
+  config.pin_sccb_scl = SIOC_GPIO_NUM;
+  config.pin_pwdn = PWDN_GPIO_NUM;
+  config.pin_reset = RESET_GPIO_NUM;
+  config.xclk_freq_hz = CAMERA_XCLK_FREQ_HZ;
+  config.pixel_format = PIXFORMAT_JPEG;
+
+  if (psramFound()) {
+    // Tan dung PSRAM + Double Buffering (fb_count=2) + GRAB_LATEST (khong don frame cu)
+    config.frame_size = CAMERA_FRAME_SIZE;
+    config.jpeg_quality = CAMERA_JPEG_QUALITY;
+    config.fb_location = CAMERA_FB_IN_PSRAM;
+    config.fb_count = 2;
+    config.grab_mode = CAMERA_GRAB_LATEST;
+    Serial.printf("[CAM] Phat hien PSRAM: %u bytes (CAMERA_FB_IN_PSRAM, fb_count=2, GRAB_LATEST).\n",
+                  ESP.getPsramSize());
+  } else {
+    config.frame_size = FRAMESIZE_VGA;
+    config.jpeg_quality = 14;
+    config.fb_location = CAMERA_FB_IN_DRAM;
+    config.fb_count = 1;
+    config.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
+    Serial.println("[CAM WARN] Khong thay PSRAM! Chay bang DRAM (VGA, fb_count=1).");
+  }
+
+#if defined(CAMERA_MODEL_ESP_EYE)
+  pinMode(13, INPUT_PULLUP);
+  pinMode(14, INPUT_PULLUP);
+#endif
+
+  esp_err_t err = esp_camera_init(&config);
+  if (err != ESP_OK) {
+    Serial.printf("[CAM ERROR] Khoi tao camera that bai (0x%x). Tu dong khoi dong lai sau 3s...\n", err);
+    delay(3000);
+    ESP.restart();
+  }
+
+  sensor_t *s = esp_camera_sensor_get();
+  if (s != nullptr) {
+    // 1. VGA 640x480 khop voi kich thuoc xu ly cua ung dung AI tren may chu.
+    if (psramFound()) {
+      s->set_framesize(s, CAMERA_FRAME_SIZE);
+    } else {
+      s->set_framesize(s, FRAMESIZE_VGA);
+    }
+    s->set_quality(s, CAMERA_JPEG_QUALITY);
+
+    // 2. Bat day du cac che do can bang sang, phoi sang & mau tu dong
+    s->set_exposure_ctrl(s, 1);  // Bat AEC (Auto Exposure Control)
+    s->set_aec2(s, 1);           // Bat AEC DSP / Night Mode bu sang moi truong thieu sang
+    s->set_gain_ctrl(s, 1);      // Bat AGC (Auto Gain Control)
+    s->set_whitebal(s, 1);       // Bat AWB (Auto White Balance)
+    s->set_awb_gain(s, 1);       // Bat AWB Gain
+    s->set_wb_mode(s, 0);        // Auto WB mode (tranh xung dot voi Manual AWB)
+    s->set_bpc(s, 1);            // Khu diem chet den (Black Pixel Correction)
+    s->set_wpc(s, 1);            // Khu diem chet trang (White Pixel Correction)
+    s->set_raw_gma(s, 1);        // Hieu chinh Gamma tang chi tiet vung toi
+    s->set_lenc(s, 1);           // Chong toi 4 goc ong kinh (Lens Correction)
+    s->set_dcw(s, 1);            // Downsize EN
+    s->set_special_effect(s, 0); // Khong ap hieu ung mau
+
+    // 3. Thiet lap thong so phoi sang theo dung dong cam bien (s->id.PID)
+    if (s->id.PID == OV3660_PID || s->id.PID == OV5640_PID) {
+      // OV3660 / OV5640: Brightness [-3..3], Contrast [-3..3], AE Level [-5..5],
+      // Gainceiling nhan gia tri thanh ghi [0..511] (16 = 1X, 248 ~= 16X, 511 ~= 32X).
+      // Luu y: Truyen enum GAINCEILING_64X (=5) se khien tran gain gan bang 0 va anh rat toi!
+      if (s->id.PID == OV3660_PID) {
+        s->set_vflip(s, 1);
+      }
+      s->set_gainceiling(s, (gainceiling_t)248);  // ~16X (co the tang toi 384-511 neu van toi)
+      s->set_brightness(s, 2);                    // Tang bu sang (+2 trong dai -3..3)
+      s->set_contrast(s, -1);                     // Giam tuong phan (-1) chong bet den khuon mat
+      s->set_ae_level(s, 3);                      // Uu tien keo sang chu the nguoc sang (+3/-5..5)
+      s->set_saturation(s, -1);                   // Giam nhe bao hoa mau cho tu nhien
+      s->set_sharpness(s, 1);                     // Do net vua phai, tranh nhieu hat khi gain cao
+      Serial.printf("[CAM] Da ap cau hinh chong toi cho cam bien OV3660/OV5640 (PID=0x%x).\n",
+                    s->id.PID);
+    } else if (s->id.PID == OV2640_PID) {
+      // OV2640: Brightness [-2..2], Contrast [-2..2], AE Level [-2..2],
+      // Gainceiling dung enum GAINCEILING_2X..GAINCEILING_128X.
+      s->set_gainceiling(s, GAINCEILING_32X);     // Noi tran AGC len 32X cho phong thieu sang
+      s->set_brightness(s, 1);                    // Tang bu sang (+1 trong dai -2..2)
+      s->set_contrast(s, 0);                      // Giu tuong phan 0 tranh bet vung toi
+      s->set_ae_level(s, 2);                      // Bu phoi sang toi da (+2 trong dai -2..2)
+      s->set_saturation(s, 0);
+      s->set_sharpness(s, 1);
+      Serial.printf("[CAM] Da ap cau hinh chong toi cho cam bien OV2640 (PID=0x%x).\n",
+                    s->id.PID);
+    } else {
+      // Fallback an toan cho cac cam bien khac
+      s->set_gainceiling(s, GAINCEILING_16X);
+      s->set_brightness(s, 1);
+      s->set_contrast(s, 0);
+      s->set_ae_level(s, 2);
+      s->set_saturation(s, 0);
+      Serial.printf("[CAM] Da ap cau hinh mac dinh cho cam bien PID=0x%x.\n", s->id.PID);
+    }
+
+#if defined(CAMERA_MODEL_M5STACK_WIDE) || defined(CAMERA_MODEL_M5STACK_ESP32CAM)
+    s->set_vflip(s, 1);
+    s->set_hmirror(s, 1);
+#endif
+
+#if defined(CAMERA_MODEL_ESP32S3_EYE)
+    s->set_vflip(s, 1);
+#endif
+  }
+
+#if defined(LED_GPIO_NUM)
+  setupLedFlash();
+#endif
+
+  if (strcmp(CAMERA_WIFI_SSID, "YOUR_WIFI_NAME") == 0 || strlen(CAMERA_WIFI_SSID) == 0) {
+    Serial.println("[CONFIG ERROR] Hay dien CAMERA_WIFI_SSID va CAMERA_WIFI_PASSWORD trong wifi_credentials.h!");
+    return;
+  }
+
+  if (!connectWiFi()) {
+    Serial.println("[WIFI ERROR] Khoi dong lai sau 3s de thu ket noi lai...");
+    delay(3000);
+    ESP.restart();
+  }
+
+  startCameraServer();
+
+  Serial.printf("Camera Ready! Web UI: http://%s | Stream: http://%s:81/stream\n",
+                WiFi.localIP().toString().c_str(), WiFi.localIP().toString().c_str());
+}
+
+void loop() {
+  feedWatchdog();
+  maintainWiFi();
+  delay(200);
+}

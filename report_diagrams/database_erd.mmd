@@ -1,0 +1,62 @@
+erDiagram
+  registered_users {
+    uuid id PK
+    text full_name
+    text email
+    text phone
+    text license_plate UK
+    text face_image_url
+    text face_image_path
+    text face_image_bucket
+    boolean is_active
+    timestamptz created_at
+    timestamptz updated_at
+  }
+  parking_sessions {
+    uuid id PK
+    text license_plate
+    text recognized_name
+    text face_image_path
+    timestamptz time_in
+    timestamptz time_out
+    text status
+    numeric plate_confidence
+    numeric entry_face_confidence
+    numeric exit_face_confidence
+    bigint duration_seconds
+    timestamptz created_at
+  }
+  parking_logs {
+    bigint id PK
+    uuid session_id FK
+    text direction
+    text license_plate
+    text recognized_name
+    uuid face_match_user_id FK
+    boolean face_match
+    numeric plate_confidence
+    numeric face_confidence
+    boolean is_authorized
+    text image_path
+    timestamptz created_at
+  }
+  system_logs {
+    bigint id PK
+    text action_type
+    text description
+    timestamptz created_at
+  }
+  parking_settings {
+    boolean id PK
+    integer max_capacity
+    timestamptz updated_at
+  }
+  current_parked_vehicles_VIEW {
+    text license_plate
+    text direction
+    timestamptz created_at
+  }
+  registered_users o|--o{ parking_logs : "face_match_user_id (FK)"
+  parking_sessions o|--o{ parking_logs : "session_id (FK)"
+  registered_users ..o{ parking_sessions : "license_plate (liên kết logic)"
+  parking_logs ||..|| current_parked_vehicles_VIEW : "suy ra từ log hợp lệ"

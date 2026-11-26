@@ -1,0 +1,40 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# Local secrets; keep example templates
+.env
+.env.*
+!.env.example
+!**/.env.example
+arduino/esp32_s3_camera/wifi_credentials.h
+
+# Node.js and generated frontend output
+**/node_modules/
+**/dist/
+coverage/
+
+# Training outputs / caches & heavy benchmark models
+*.cache
+runs/
+benchmark/_models/
+docs/benchmark_results/yolo_runs/*/weights/
+camera_recognition_logs.csv
+
+# Office temporary lock files
+~$*.docx
+
+# IDE metadata
+.idea/
+.vscode/
+
+# OS and logs
+.DS_Store
+Thumbs.db
+*.log

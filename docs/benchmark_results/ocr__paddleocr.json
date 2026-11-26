@@ -1,0 +1,68 @@
+{
+  "group": "ocr",
+  "tool": "paddleocr",
+  "env": {
+    "python": "3.13.0",
+    "os": "Windows-11-10.0.26200-SP0",
+    "cpu": "Intel64 Family 6 Model 154 Stepping 3, GenuineIntel",
+    "cpu_logical": 20,
+    "ram_gb": 7.7,
+    "torch": null
+  },
+  "metrics": {
+    "per_set": {
+      "1 dòng/clean": {
+        "exact": "8/8",
+        "exact_rate": 1.0,
+        "cer": 0.0,
+        "errors": []
+      },
+      "1 dòng/dark": {
+        "exact": "8/8",
+        "exact_rate": 1.0,
+        "cer": 0.0,
+        "errors": []
+      },
+      "1 dòng/blur": {
+        "exact": "8/8",
+        "exact_rate": 1.0,
+        "cer": 0.0,
+        "errors": []
+      },
+      "1 dòng/tilt": {
+        "exact": "8/8",
+        "exact_rate": 1.0,
+        "cer": 0.0,
+        "errors": []
+      },
+      "2 dòng (tổng hợp)/clean": {
+        "exact": "4/4",
+        "exact_rate": 1.0,
+        "cer": 0.0,
+        "errors": []
+      },
+      "2 dòng (tổng hợp)/dark": {
+        "exact": "4/4",
+        "exact_rate": 1.0,
+        "cer": 0.0,
+        "errors": []
+      },
+      "2 dòng (tổng hợp)/tilt": {
+        "exact": "4/4",
+        "exact_rate": 1.0,
+        "cer": 0.0,
+        "errors": []
+      }
+    },
+    "overall_exact_rate": 1.0,
+    "init_s": 4.86,
+    "ram_load_mb": 405.0,
+    "ms_median": 627.0,
+    "ms_p95": 2100.1,
+    "fps": 1.59,
+    "cpu_cores_used": 9.98,
+    "rss_peak_mb": 270.0,
+    "n_calls": 40
+  },
+  "status": "ok"
+}

@@ -1,0 +1,17 @@
+flowchart TD
+  S([Bắt đầu: Frame Camera 2 - Cổng ra 640x480]) --> CD{Đang trong Cooldown 10s<br/>hoặc xe chưa rời khung?}
+  CD -- Có --> KEEP[Giữ khung hình kết quả gần nhất]
+  CD -- Không --> LL[Bù sáng thích ứng<br/>enhance_low_light_frame]
+  LL --> YOLO[YOLO26n conf >= 0,20<br/>+ FastPlateOCR + Regex VN + Vote Lock]
+  YOLO --> PV{Biển số hợp lệ?}
+  PV -- Không --> IDLE[Trạng thái IDLE · Chờ phương tiện]
+  PV -- Có --> SESS[Tra phiên đang mở<br/>_find_active_session]
+  SESS --> HAS{Có phiên active?}
+  HAS -- Không --> NOACT[NO_ACTIVE_SESSION<br/>Gửi ALARM tới Arduino Uno R3<br/>Kích hoạt Cooldown 10s]
+  HAS -- Có --> FACE[YuNet phát hiện khuôn mặt]
+  FACE --> ONE{Đúng 1 khuôn mặt?}
+  ONE -- Không / NO_FACE / MULTIPLE_FACES --> WAIT[WAITING_FACE<br/>Giữ barie đóng]
+  ONE -- Có --> COMP[Tải ảnh lúc vào từ parking-images<br/>SFace tính Cosine Distance]
+  COMP --> MATCH{Cosine Distance <= 0,637?}
+  MATCH -- Có --> OUT[Gọi RPC parking_check_out<br/>Gửi OPEN tới Arduino Uno R3<br/>Kích hoạt Cooldown 10s]
+  MATCH -- Không --> MIS[FACE_MISMATCH<br/>Ghi system_logs + Gửi ALARM tới Arduino Uno R3<br/>Kích hoạt Cooldown 10s]

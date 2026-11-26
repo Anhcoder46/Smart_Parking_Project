@@ -1,0 +1,34 @@
+{
+  "group": "plate",
+  "tool": "yolov10",
+  "env": {
+    "python": "3.13.0",
+    "os": "Windows-11-10.0.26200-SP0",
+    "cpu": "Intel64 Family 6 Model 154 Stepping 3, GenuineIntel",
+    "cpu_logical": 20,
+    "ram_gb": 7.7,
+    "torch": "2.14.1+cpu",
+    "torch_cuda": false
+  },
+  "metrics": {
+    "arch": "yolov10n.pt",
+    "epochs": 15,
+    "params_m": null,
+    "gflops": null,
+    "train_s": 39.5,
+    "map50": 0.113,
+    "map50_95": 0.031,
+    "precision": 0.102,
+    "recall": 0.25,
+    "mean_iou": 0.0,
+    "hit_iou50": "0/4",
+    "ram_load_mb": 228.0,
+    "ms_median": 35.5,
+    "ms_p95": 48.4,
+    "fps": 28.2,
+    "cpu_cores_used": 7.96,
+    "rss_peak_mb": 538.0,
+    "n_calls": 20
+  },
+  "status": "ok"
+}

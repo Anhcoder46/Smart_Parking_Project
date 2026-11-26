@@ -1,0 +1,35 @@
+@startuml
+skinparam shadowing false
+skinparam backgroundColor white
+
+participant "ESP32-S3 CAM\n(Cổng ra)" as Cam2
+participant "Python AI\n(GateProcessor exit)" as AI
+database "Supabase\n(DB / Storage / RPC)" as DB
+participant "Arduino Uno R3\n(Servo D9 / Buzzer D8)" as MCU
+
+Cam2 -> AI : Luồng HTTP MJPEG (640x480)
+AI -> AI : Bù sáng thích ứng -> YOLO26n -> FastPlateOCR -> Vote Lock
+AI -> DB : _find_active_session(plate)
+DB --> AI : Phiên active + face_image_path (hoặc null)
+
+alt Không tìm thấy phiên đang hoạt động (NO_ACTIVE_SESSION)
+  AI -> MCU : ALARM\n (115200 baud)
+  MCU --> AI : ACK (OK:ALERT_BEEP / ALARM_STARTED)
+else Có phiên active nhưng chưa có đúng 1 khuôn mặt (NO_FACE / MULTIPLE_FACES)
+  AI -> AI : Trạng thái WAITING_FACE, giữ barie đóng
+else Có phiên active và phát hiện đúng 1 khuôn mặt
+  AI -> DB : Tải ảnh khuôn mặt lúc vào (parking-images)
+  DB --> AI : Ảnh tham chiếu phiên
+  AI -> AI : YuNet + SFace tính Cosine Distance
+  alt Khớp khuôn mặt (Cosine Distance <= 0,637)
+    AI -> DB : RPC parking_check_out(license_plate)
+    DB --> AI : status='completed', duration_seconds
+    AI -> MCU : OPEN\n (115200 baud)
+    MCU --> AI : ACK (OK:OPEN_BARRIER / BARRIER_OPEN)
+  else Không khớp khuôn mặt (FACE_MISMATCH)
+    AI -> DB : Insert system_logs (action_type='FACE_MISMATCH')
+    AI -> MCU : ALARM\n (115200 baud)
+    MCU --> AI : ACK (OK:ALERT_BEEP / ALARM_STARTED)
+  end
+end
+@enduml

@@ -1,0 +1,15 @@
+flowchart TD
+    A["Khởi tạo hệ thống<br/>(config.py, .env, YOLO26n, FastPlateOCR, YuNet/SFace, Supabase, Serial 115200)"] --> B["Luồng Producer (2 ESP32-S3 CAM)<br/>Đọc HTTP/MJPEG, BUFFERSIZE=1, giữ 1 frame mới nhất"]
+    B --> C["Chuẩn hóa 1024×768 & phân vùng ROI<br/>(Trên y=0..450: Khuôn mặt | Dưới y=450..768: Biển số)"]
+    C --> D["YOLO26n phát hiện vùng biển số<br/>(conf >= 0.20)"]
+    D --> E["Tiền xử lý RGB + CLAHE (LAB)<br/>& Đọc ký tự bằng FastPlateOCR (ONNX)"]
+    E --> F{"Biển số hợp lệ Regex VN<br/>& chốt Vote Lock?"}
+    F -- "Không" --> B
+    F -- "Có" --> G["OpenCV YuNet + SFace<br/>Phát hiện mặt & trích xuất vector 128D"]
+    G --> H["Truy vấn Supabase<br/>(registered_users / parking_sessions)"]
+    H --> I{"Xác thực kép đạt<br/>(biển số + Cosine <= 0.637)?"}
+    I -- "Đạt" --> J["Ghi phiên / nhật ký Supabase<br/>Gửi UART OPEN_BARRIER (mở 3s)"]
+    I -- "Không đạt / Khóa" --> K["Ghi log cảnh báo Supabase<br/>Gửi UART ALERT_BEEP (còi 5s, giữ đóng)"]
+    J --> L["Áp dụng Cooldown (10s) / Reset vắng mặt (2s)"]
+    K --> L
+    L --> B
