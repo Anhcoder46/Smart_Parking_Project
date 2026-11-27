@@ -327,7 +327,7 @@ class _ReusableThreadingHTTPServer(ThreadingHTTPServer):
 
 
 class BarrierBridgeServer:
-    """Lightweight HTTP bridge exposing `/status`, `/command`, and `/shutdown`."""
+    """Lightweight HTTP bridge exposing `/status`, `/command`, `/shutdown`, `/snapshot/*`, and `/stream/*`."""
 
     def __init__(
         self,
@@ -335,11 +335,15 @@ class BarrierBridgeServer:
         host: str = BARRIER_BRIDGE_HOST,
         port: int = BARRIER_BRIDGE_PORT,
         mode: str = "dual_camera",
+        frame_provider: Any | None = None,
+        stream_max_fps: float = 12.0,
     ) -> None:
         self.controller = controller
         self.host = host
         self.port = int(port)
         self.mode = mode
+        self.frame_provider = frame_provider
+        self.stream_max_fps = max(1.0, float(stream_max_fps))
         self.last_activity_at = time.monotonic()
         self.active_until = self.last_activity_at
         self._stop_requested = threading.Event()
@@ -366,25 +370,105 @@ class BarrierBridgeServer:
                 self.send_response(status_code)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
+                self.send_header("Access-Control-Allow-Origin", "*")
                 self.end_headers()
                 self.wfile.write(body)
 
+            def _send_jpeg_snapshot(self, role: str) -> None:
+                if bridge.frame_provider is None:
+                    self._send_json(
+                        503,
+                        {
+                            "ok": False,
+                            "detail": "Luồng camera AI chỉ khả dụng khi đang chạy python main.py.",
+                        },
+                    )
+                    return
+                jpeg = bridge.frame_provider(role)
+                if not jpeg:
+                    self._send_json(
+                        503,
+                        {
+                            "ok": False,
+                            "detail": f"Chưa có khung hình từ camera {role}.",
+                        },
+                    )
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Content-Length", str(len(jpeg)))
+                self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+                self.wfile.write(jpeg)
+
+            def _stream_mjpeg(self, role: str) -> None:
+                if bridge.frame_provider is None:
+                    self._send_json(
+                        503,
+                        {
+                            "ok": False,
+                            "detail": "Luồng camera AI chỉ khả dụng khi đang chạy python main.py.",
+                        },
+                    )
+                    return
+
+                frame_interval = 1.0 / bridge.stream_max_fps
+                self.send_response(200)
+                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+                self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+                self.send_header("Pragma", "no-cache")
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.end_headers()
+
+                try:
+                    while not bridge._stop_requested.is_set():
+                        started = time.monotonic()
+                        jpeg = bridge.frame_provider(role)
+                        if jpeg:
+                            header = (
+                                b"--frame\r\n"
+                                b"Content-Type: image/jpeg\r\n"
+                                + f"Content-Length: {len(jpeg)}\r\n\r\n".encode("ascii")
+                            )
+                            self.wfile.write(header)
+                            self.wfile.write(jpeg)
+                            self.wfile.write(b"\r\n")
+                            self.wfile.flush()
+                        elapsed = time.monotonic() - started
+                        wait_time = max(0.005, frame_interval - elapsed)
+                        if bridge._stop_requested.wait(wait_time):
+                            break
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+                    return
+
             def do_GET(self) -> None:  # noqa: N802
                 parsed = urlparse(self.path)
-                if parsed.path != "/status":
-                    self._send_json(404, {"ok": False, "detail": "Not found"})
+                if parsed.path == "/status":
+                    bridge._touch_activity()
+                    probe = "probe=1" in parsed.query or "probe=true" in parsed.query.lower()
+                    status = bridge.controller.query_hardware_status(probe=probe)
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "mode": bridge.mode,
+                            **status,
+                        },
+                    )
                     return
-                bridge._touch_activity()
-                probe = "probe=1" in parsed.query or "probe=true" in parsed.query.lower()
-                status = bridge.controller.query_hardware_status(probe=probe)
-                self._send_json(
-                    200,
-                    {
-                        "ok": True,
-                        "mode": bridge.mode,
-                        **status,
-                    },
-                )
+
+                if parsed.path in {"/snapshot/face", "/snapshot/plate"}:
+                    role = parsed.path.rsplit("/", 1)[-1]
+                    self._send_jpeg_snapshot(role)
+                    return
+
+                if parsed.path in {"/stream/face", "/stream/plate"}:
+                    role = parsed.path.rsplit("/", 1)[-1]
+                    self._stream_mjpeg(role)
+                    return
+
+                self._send_json(404, {"ok": False, "detail": "Not found"})
 
             def do_POST(self) -> None:  # noqa: N802
                 parsed = urlparse(self.path)

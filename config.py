@@ -51,6 +51,9 @@ SERIAL_PORT = os.getenv("ARDUINO_COM_PORT", "auto")
 SERIAL_BAUD_RATE = _env_int("ARDUINO_BAUD_RATE", 115200)  # phải khớp Serial.begin() trong .ino
 BARRIER_BRIDGE_HOST = os.getenv("BARRIER_BRIDGE_HOST", "127.0.0.1")
 BARRIER_BRIDGE_PORT = _env_int("BARRIER_BRIDGE_PORT", 5055)
+STREAM_JPEG_QUALITY = max(30, min(95, _env_int("STREAM_JPEG_QUALITY", 72)))
+STREAM_MAX_FPS = max(1.0, min(30.0, _env_float("STREAM_MAX_FPS", 12.0)))
+HEADLESS_MODE = _env_bool("HEADLESS_MODE", False)
 
 # --- Mô hình & ngưỡng nhận diện biển số (YOLO26 + FastPlateOCR) ---------------
 # Never auto-select a locally trained checkpoint based only on file existence:

@@ -25,8 +25,11 @@ import { formatLicensePlate } from '../utils/licensePlate.js';
 const BARRIER_OPEN_DURATION_MS = 5000;
 const BARRIER_ALERT_HOLD_MS = 5000;
 
-const ENTRY_CAMERA_URL = import.meta.env.VITE_ENTRY_CAMERA_URL || '';
-const EXIT_CAMERA_URL = import.meta.env.VITE_EXIT_CAMERA_URL || '';
+const AI_STREAM_BASE_URL = (
+  import.meta.env.VITE_AI_STREAM_URL || 'http://127.0.0.1:5055'
+).replace(/\/+$/, '');
+const FACE_AI_STREAM_URL = `${AI_STREAM_BASE_URL}/stream/face`;
+const PLATE_AI_STREAM_URL = `${AI_STREAM_BASE_URL}/stream/plate`;
 
 function resolveFaceVerdict(scan) {
   if (!scan) {
@@ -482,8 +485,7 @@ export default function ControlStationPage({ realtime, onNavigate, onNotify }) {
               title="Camera khuôn mặt"
               role="face"
               lane={lane}
-              defaultNetworkUrl={ENTRY_CAMERA_URL}
-              storageKey="parkai_cam_viewport_face"
+              streamUrl={FACE_AI_STREAM_URL}
               onNotify={onNotify}
             />
             <CameraViewportCard
@@ -491,8 +493,7 @@ export default function ControlStationPage({ realtime, onNavigate, onNotify }) {
               title="Camera biển số"
               role="plate"
               lane={lane}
-              defaultNetworkUrl={EXIT_CAMERA_URL}
-              storageKey="parkai_cam_viewport_plate"
+              streamUrl={PLATE_AI_STREAM_URL}
               onNotify={onNotify}
             />
           </div>

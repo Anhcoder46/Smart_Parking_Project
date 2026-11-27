@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 from collections import Counter, deque
 from dataclasses import dataclass
 import json
@@ -43,6 +44,7 @@ from config import (
     FACE_VERIFICATION_REQUIRED_MATCHES,
     FACE_VERIFICATION_WINDOW_SIZE,
     FAST_PLATE_OCR_MODEL,
+    HEADLESS_MODE,
     LOW_LIGHT_CLAHE_CLIP,
     LOW_LIGHT_GAMMA,
     LOW_LIGHT_LUMA_THRESHOLD,
@@ -58,6 +60,8 @@ from config import (
     SERIAL_BAUD_RATE,
     SERIAL_PORT,
     SFACE_MODEL_PATH,
+    STREAM_JPEG_QUALITY,
+    STREAM_MAX_FPS,
     VOTE_LOCK_THRESHOLD,
     VOTE_WINDOW_SIZE,
     YOLO_CONFIDENCE_THRESHOLD,
@@ -92,9 +96,11 @@ NO_PLATE_RESET_SECONDS = 2.0
 VEHICLE_COOLDOWN_SECONDS = 10.0
 RECONNECT_DELAY_SECONDS = 2.0
 # YuNet/SFace is substantially heavier than drawing the camera preview. Reuse
-# the most recent embedding for two frames (roughly 150–200 ms at 11 FPS).
-FACE_RECOGNITION_FRAME_INTERVAL = 3
-PEER_FACE_MAX_AGE_SECONDS = 1.0
+# the most recent embedding across alternating frames.
+FACE_RECOGNITION_FRAME_INTERVAL = 2
+PEER_FACE_MAX_AGE_SECONDS = 2.0
+FACE_VERIFICATION_MISS_GRACE_SECONDS = 2.0
+FACE_DIAGNOSTIC_LOG_INTERVAL_SECONDS = 1.5
 FRAME_WIDTH = 640
 FRAME_HEIGHT = 480
 ROI_GUIDE_COLOR = (190, 190, 190)
@@ -589,10 +595,13 @@ class SharedFrames:
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.frames: dict[str, np.ndarray | None] = {"face": None, "plate": None}
+        self._seqs: dict[str, int] = {"face": 0, "plate": 0}
+        self._jpeg_cache: dict[str, tuple[int, int, bytes]] = {}
 
     def put(self, camera: str, frame: np.ndarray) -> None:
         with self.lock:
             self.frames[camera] = frame
+            self._seqs[camera] = self._seqs.get(camera, 0) + 1
 
     def snapshot(self) -> dict[str, np.ndarray | None]:
         with self.lock:
@@ -600,6 +609,30 @@ class SharedFrames:
                 name: frame.copy() if frame is not None else None
                 for name, frame in self.frames.items()
             }
+
+    def get_jpeg(self, camera: str, quality: int = STREAM_JPEG_QUALITY) -> bytes | None:
+        with self.lock:
+            frame = self.frames.get(camera)
+            seq = self._seqs.get(camera, 0)
+            if frame is None:
+                return None
+            cached = self._jpeg_cache.get(camera)
+            if cached is not None and cached[0] == seq and cached[1] == quality:
+                return cached[2]
+            frame_copy = frame.copy()
+
+        ok, encoded = cv2.imencode(
+            ".jpg",
+            frame_copy,
+            [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)],
+        )
+        if not ok:
+            return None
+        jpeg_bytes = encoded.tobytes()
+        with self.lock:
+            if self._seqs.get(camera, 0) == seq:
+                self._jpeg_cache[camera] = (seq, quality, jpeg_bytes)
+        return jpeg_bytes
 
 
 class LatestFrameCamera:
@@ -860,6 +893,9 @@ class GateProcessor:
         self.entry_face_presence = FacePresenceWindow(
             FACE_VERIFICATION_WINDOW_SIZE, FACE_VERIFICATION_REQUIRED_MATCHES
         )
+        self.exit_face_last_valid_at = 0.0
+        self.entry_face_last_valid_at = 0.0
+        self.last_face_diag_log_at = 0.0
         # A paired camera publishes its most recent face frame for cross-camera
         # fusion. The timestamp prevents an old face being paired with a new car.
         self.peer_processor: Any | None = None
@@ -1679,6 +1715,98 @@ class GateProcessor:
         except Exception as error:
             print(f"[SUPABASE ERROR] Không ghi được cảnh báo xâm nhập: {error}")
 
+    def _log_face_diagnostic(self, now: float, message: str) -> None:
+        if now - self.last_face_diag_log_at >= FACE_DIAGNOSTIC_LOG_INTERVAL_SECONDS:
+            print(f"[{self.direction.upper()} FACE] {message}")
+            self.last_face_diag_log_at = now
+
+    def _reset_face_windows(
+        self,
+        *,
+        reset_entry: bool = True,
+        reset_exit: bool = True,
+        identity: str = "",
+        reason: str = "",
+    ) -> None:
+        if reset_exit:
+            if reason and self.face_verification.samples:
+                print(
+                    f"[{self.direction.upper()} FACE] Đặt lại bộ đếm xác nhận khuôn mặt ({reason})."
+                )
+            self.face_verification.reset(identity)
+            self.exit_face_last_valid_at = 0.0
+        if reset_entry:
+            if reason and self.entry_face_presence.samples:
+                print(
+                    f"[{self.direction.upper()} FACE] Đặt lại bộ đếm khuôn mặt vào ({reason})."
+                )
+            self.entry_face_presence.reset(identity)
+            self.entry_face_last_valid_at = 0.0
+
+    def _maybe_reset_face_window_on_miss(
+        self,
+        *,
+        window: Any,
+        last_valid_at: float,
+        now: float,
+        identity: str,
+        reason: str,
+        multiple_faces: bool,
+        reset_entry: bool,
+        reset_exit: bool,
+    ) -> None:
+        if multiple_faces:
+            self._reset_face_windows(
+                reset_entry=reset_entry,
+                reset_exit=reset_exit,
+                identity=identity,
+                reason=reason,
+            )
+        elif window.identity != identity:
+            self._reset_face_windows(
+                reset_entry=reset_entry,
+                reset_exit=reset_exit,
+                identity=identity,
+            )
+        elif window.samples and (
+            last_valid_at <= 0.0
+            or now - last_valid_at >= FACE_VERIFICATION_MISS_GRACE_SECONDS
+        ):
+            self._reset_face_windows(
+                reset_entry=reset_entry,
+                reset_exit=reset_exit,
+                identity=identity,
+                reason=f"{reason} quá {FACE_VERIFICATION_MISS_GRACE_SECONDS:.1f}s",
+            )
+
+    def _maybe_reset_exit_face_on_miss(
+        self, now: float, identity: str, reason: str, multiple_faces: bool = False
+    ) -> None:
+        self._maybe_reset_face_window_on_miss(
+            window=self.face_verification,
+            last_valid_at=self.exit_face_last_valid_at,
+            now=now,
+            identity=identity,
+            reason=reason,
+            multiple_faces=multiple_faces,
+            reset_entry=False,
+            reset_exit=True,
+        )
+
+    def _maybe_reset_entry_face_on_miss(
+        self, now: float, identity: str, reason: str, multiple_faces: bool = False
+    ) -> None:
+        self._maybe_reset_face_window_on_miss(
+            window=self.entry_face_presence,
+            last_valid_at=self.entry_face_last_valid_at,
+            now=now,
+            identity=identity,
+            reason=reason,
+            multiple_faces=multiple_faces,
+            reset_entry=True,
+            reset_exit=False,
+        )
+
     def process(self, frame: np.ndarray) -> np.ndarray:
         if frame.shape[1] != FRAME_WIDTH or frame.shape[0] != FRAME_HEIGHT:
             frame = cv2.resize(frame, (FRAME_WIDTH, FRAME_HEIGHT))
@@ -1723,8 +1851,7 @@ class GateProcessor:
                     self.plate_vote_lock.clear()
                     self.locked_plate = ""
                     self.locked_plate_conf = 0.0
-                    self.face_verification.reset()
-                    self.entry_face_presence.reset()
+                    self._reset_face_windows()
 
         self.processed_frame_count += 1
         output = frame.copy()
@@ -1839,8 +1966,7 @@ class GateProcessor:
             self.locked_plate_conf = 0.0
             self.last_open_plate = ""
             self.last_alarm_plate = ""
-            self.face_verification.reset()
-            self.entry_face_presence.reset()
+            self._reset_face_windows()
 
         # Access control is driven only by a completed majority vote lock.
         target_plate = self.locked_plate
@@ -1913,7 +2039,11 @@ class GateProcessor:
             # camera can provide a clearer face sample for motorcycles.
             labels = {label.casefold() for label, _, _ in all_detections}
             is_car = any(label in {"car", "automobile"} for label in labels)
-            if peer_face_valid and (not is_car or not local_face_valid):
+            use_peer = (
+                (peer_face_valid and (not is_car or not local_face_valid))
+                or (not face_observations and bool(peer_observations))
+            )
+            if use_peer:
                 decision_face_frame = peer_frame
                 decision_face_observations = list(peer_observations)
                 decision_face_boxes = [item.box for item in peer_observations]
@@ -1970,17 +2100,35 @@ class GateProcessor:
             self.latest_status = f"Session lookup failed: {session_lookup_error}"
         elif effective_direction == "entry":
             if has_usable_plate:
-                self.face_verification.reset()
+                self._reset_face_windows(reset_entry=False, reset_exit=True)
                 entry_identity = f"entry:{normalize_plate(target_plate)}"
                 if not face_detected:
-                    self.entry_face_presence.reset(entry_identity)
+                    multiple_faces = len(decision_face_observations) > 1
+                    self._maybe_reset_entry_face_on_miss(
+                        now,
+                        entry_identity,
+                        "MULTIPLE_FACES" if multiple_faces else "NO_FACE",
+                        multiple_faces=multiple_faces,
+                    )
                     verdict = "NO_FACE"
-                    if len(decision_face_observations) > 1:
+                    if multiple_faces:
+                        self._log_face_diagnostic(
+                            now, "Phát hiện nhiều khuôn mặt ở cổng vào -> đặt lại bộ đếm."
+                        )
                         self.latest_status = "Multiple faces detected. Please leave one person in the camera view."
                     else:
                         self.latest_status = "NO_FACE: Face not detected. Please look toward the camera."
                 elif not face_quality_ok:
-                    self.entry_face_presence.reset(entry_identity)
+                    self._maybe_reset_entry_face_on_miss(
+                        now,
+                        entry_identity,
+                        f"FACE_QUALITY_LOW ({face_quality_reason or 'low quality'})",
+                        multiple_faces=False,
+                    )
+                    self._log_face_diagnostic(
+                        now,
+                        f"Bỏ qua frame khuôn mặt vào (chất lượng thấp: {face_quality_reason or 'không rõ'}).",
+                    )
                     verdict = "FACE_QUALITY_LOW"
                     detail = f" ({face_quality_reason})" if face_quality_reason else ""
                     self.latest_status = (
@@ -1988,6 +2136,7 @@ class GateProcessor:
                         f"and look straight at the camera{detail}."
                     )
                 else:
+                    self.entry_face_last_valid_at = now
                     face_ready, mean_detector_score = self.entry_face_presence.observe(
                         entry_identity,
                         decision_face_sample_key,
@@ -2040,6 +2189,7 @@ class GateProcessor:
                                 else:
                                     verdict = "DATABASE_ERROR"
                                     self.latest_status = f"Check-in failed: {error}"
+                                    print(f"[SUPABASE ERROR] Check-in thất bại cho {target_plate}: {error}")
                         else:
                             verdict = "NO_FACE"
                             self.latest_status = "Face crop failed. Please look at the camera."
@@ -2064,9 +2214,9 @@ class GateProcessor:
                     verdict = "DATABASE_ERROR"
                     self.latest_status = f"Session lookup failed: {error}"
                 if verdict == "DATABASE_ERROR":
-                    self.face_verification.reset()
+                    self._reset_face_windows(reset_entry=False, reset_exit=True)
                 elif session is None:
-                    self.face_verification.reset()
+                    self._reset_face_windows(reset_entry=False, reset_exit=True)
                     verdict = "NO_ACTIVE_SESSION"
                     self._raise_alarm_once(target_plate)
                     self.latest_status = f"No active parking session for {target_plate}."
@@ -2075,35 +2225,72 @@ class GateProcessor:
                     session_face_path = str(session.get("face_image_path") or "")
                     face_identity = f"exit:{normalize_plate(target_plate)}:{session_id or session_face_path}"
                     if not face_detected:
-                        self.face_verification.reset(face_identity)
+                        multiple_faces = len(decision_face_observations) > 1
+                        self._maybe_reset_exit_face_on_miss(
+                            now,
+                            face_identity,
+                            "MULTIPLE_FACES" if multiple_faces else "NO_FACE",
+                            multiple_faces=multiple_faces,
+                        )
                         verdict = "NO_FACE"
-                        if len(decision_face_observations) > 1:
+                        if multiple_faces:
+                            self._log_face_diagnostic(
+                                now, "Phát hiện nhiều khuôn mặt ở cổng ra -> đặt lại xác nhận."
+                            )
                             self.latest_status = "Multiple faces detected. Please leave one person in the camera view."
                         else:
                             self.latest_status = "NO_FACE: Face not detected. Please look toward the camera to exit."
                     elif not face_quality_ok:
-                        self.face_verification.reset(face_identity)
+                        self._maybe_reset_exit_face_on_miss(
+                            now,
+                            face_identity,
+                            f"FACE_QUALITY_LOW ({face_quality_reason or 'low quality'})",
+                            multiple_faces=False,
+                        )
+                        self._log_face_diagnostic(
+                            now,
+                            f"Bỏ qua frame khuôn mặt ra (chất lượng thấp: {face_quality_reason or 'không rõ'}).",
+                        )
                         verdict = "FACE_QUALITY_LOW"
                         self.latest_status = "Face image is unclear or partly covered. Remove the obstruction and look straight at the camera."
                     else:
-                        raw_scan_verdict, _, min_dist = self._scan_faces(
-                            decision_face_frame,
-                            session_id,
-                            session_face_path,
-                            decision_face_encodings,
-                            decision_face_boxes,
-                        )
-                        if raw_scan_verdict in {"MATCH", "FACE_MISMATCH"}:
-                            scan_verdict, aggregate_dist, _ = self.face_verification.observe(
-                                face_identity,
-                                decision_face_sample_key,
-                                raw_scan_verdict,
-                                min_dist,
-                                face_detector_score,
-                            )
+                        self.exit_face_last_valid_at = now
+                        if self.face_verification.has_sample(face_identity, decision_face_sample_key):
+                            scan_verdict, aggregate_dist, _ = self.face_verification.current_result()
+                            min_dist = aggregate_dist
                         else:
-                            self.face_verification.reset(face_identity)
-                            scan_verdict, aggregate_dist = raw_scan_verdict, None
+                            raw_scan_verdict, _, min_dist = self._scan_faces(
+                                decision_face_frame,
+                                session_id,
+                                session_face_path,
+                                decision_face_encodings,
+                                decision_face_boxes,
+                            )
+                            if raw_scan_verdict in {"MATCH", "FACE_MISMATCH"}:
+                                scan_verdict, aggregate_dist, _ = self.face_verification.observe(
+                                    face_identity,
+                                    decision_face_sample_key,
+                                    raw_scan_verdict,
+                                    min_dist,
+                                    face_detector_score,
+                                )
+                                matched_count = sum(
+                                    1 for sample in self.face_verification.samples if sample.matched
+                                )
+                                mismatched_count = len(self.face_verification.samples) - matched_count
+                                print(
+                                    f"[{self.direction.upper()} FACE] Tiến độ xác nhận ({decision_face_sample_key}): "
+                                    f"match={matched_count}/{self.face_verification.required_matches}, "
+                                    f"mismatch={mismatched_count}/{self.face_verification.required_matches} -> {scan_verdict}"
+                                )
+                            else:
+                                self._reset_face_windows(
+                                    reset_entry=False,
+                                    reset_exit=True,
+                                    identity=face_identity,
+                                    reason=raw_scan_verdict,
+                                )
+                                scan_verdict, aggregate_dist = raw_scan_verdict, None
 
                         face_distance = aggregate_dist if aggregate_dist is not None else min_dist
                         if face_distance is not None:
@@ -2146,6 +2333,7 @@ class GateProcessor:
                             except Exception as error:
                                 verdict = "DATABASE_ERROR"
                                 self.latest_status = f"Check-out failed: {error}"
+                                print(f"[SUPABASE ERROR] Check-out thất bại cho {target_plate}: {error}")
                         elif scan_verdict == "FACE_MISMATCH":
                             face_matched = False
                             face_verified = False
@@ -2412,6 +2600,16 @@ def camera_worker(
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Smart Parking AI dual-camera gate controller.")
+    parser.add_argument(
+        "--headless",
+        action="store_true",
+        default=HEADLESS_MODE,
+        help="Chạy AI và phát luồng lên Web mà không mở cửa sổ OpenCV.",
+    )
+    args = parser.parse_args()
+    headless = bool(args.headless)
+
     configured_plate_class_id: int | None = None
     if PLATE_CLASS_ID is not None:
         try:
@@ -2479,26 +2677,6 @@ def main() -> None:
     # The active parking session determines whether a plate scan is check-in or check-out.
     gate_processor.peer_processor = face_processor
 
-    bridge_server: BarrierBridgeServer | None = None
-    try:
-        bridge_server = BarrierBridgeServer(
-            gate_processor,
-            host=BARRIER_BRIDGE_HOST,
-            port=BARRIER_BRIDGE_PORT,
-            mode="dual_camera",
-        )
-        bridge_server.start()
-        print(
-            f"[BARRIER BRIDGE] Đang lắng nghe tại "
-            f"http://{BARRIER_BRIDGE_HOST}:{BARRIER_BRIDGE_PORT}"
-        )
-    except OSError as bridge_error:
-        bridge_server = None
-        print(
-            f"[BARRIER BRIDGE WARNING] Không khởi động được HTTP bridge "
-            f"trên cổng {BARRIER_BRIDGE_PORT}: {bridge_error}"
-        )
-
     stop_event = threading.Event()
     frames = SharedFrames()
     cameras = [
@@ -2520,53 +2698,125 @@ def main() -> None:
         ),
     ]
 
+    offline_cache_lock = threading.Lock()
+    offline_jpeg_cache: dict[str, tuple[float, int, bytes]] = {}
+
+    def provide_stream_jpeg(role: str) -> bytes | None:
+        if role == "face":
+            camera = cameras[0]
+            title = "Camera 1 - FACE"
+        elif role == "plate":
+            camera = cameras[1]
+            title = "Camera 2 - PLATE / GATE"
+        else:
+            return None
+
+        connected, _, reconnect_count = camera.stats()
+        if connected:
+            live_jpeg = frames.get_jpeg(role, STREAM_JPEG_QUALITY)
+            if live_jpeg is not None:
+                return live_jpeg
+
+        now = time.monotonic()
+        with offline_cache_lock:
+            cached = offline_jpeg_cache.get(role)
+            if cached is not None and (now - cached[0]) < 0.8 and cached[1] == reconnect_count:
+                return cached[2]
+
+        tile = _make_offline_tile(title, reconnect_count, FRAME_WIDTH, FRAME_HEIGHT)
+        ok, encoded = cv2.imencode(
+            ".jpg",
+            tile,
+            [int(cv2.IMWRITE_JPEG_QUALITY), STREAM_JPEG_QUALITY],
+        )
+        if not ok:
+            return None
+        jpeg_bytes = encoded.tobytes()
+        with offline_cache_lock:
+            offline_jpeg_cache[role] = (now, reconnect_count, jpeg_bytes)
+        return jpeg_bytes
+
+    bridge_server: BarrierBridgeServer | None = None
+    try:
+        bridge_server = BarrierBridgeServer(
+            gate_processor,
+            host=BARRIER_BRIDGE_HOST,
+            port=BARRIER_BRIDGE_PORT,
+            mode="dual_camera",
+            frame_provider=provide_stream_jpeg,
+            stream_max_fps=STREAM_MAX_FPS,
+        )
+        bridge_server.start()
+        print(
+            f"[BARRIER BRIDGE] Đang lắng nghe tại "
+            f"http://{BARRIER_BRIDGE_HOST}:{BARRIER_BRIDGE_PORT}"
+        )
+        print(
+            f"[STREAM BRIDGE] Face: http://{BARRIER_BRIDGE_HOST}:{BARRIER_BRIDGE_PORT}/stream/face | "
+            f"Plate: http://{BARRIER_BRIDGE_HOST}:{BARRIER_BRIDGE_PORT}/stream/plate"
+        )
+    except OSError as bridge_error:
+        bridge_server = None
+        print(
+            f"[BARRIER BRIDGE WARNING] Không khởi động được HTTP bridge "
+            f"trên cổng {BARRIER_BRIDGE_PORT}: {bridge_error}"
+        )
+
     for camera in cameras:
         camera.start()
     for worker in workers:
         worker.start()
+
     window_name = "Smart Parking AI - ONE GATE (CAM1 FACE, CAM2 PLATE)"
     print("[APP MODE] ONE GATE | CAMERA_1=FACE ONLY | CAMERA_2=PLATE/GATE | DIRECTION=AUTO")
-    print("Đang ghép camera khuôn mặt + camera biển số tại một cổng. Nhấn 'q' hoặc ESC để thoát.")
+    if headless:
+        print("[APP MODE] HEADLESS (không mở cửa sổ OpenCV; xem camera trên Web Dashboard). Nhấn Ctrl+C để thoát.")
+    else:
+        print("Đang ghép camera khuôn mặt + camera biển số tại một cổng. Nhấn 'q' hoặc ESC để thoát.")
 
     ui_fps = 0.0
     last_ui_tick = time.monotonic()
 
     try:
-        while not stop_event.is_set():
-            now = time.monotonic()
-            dt = now - last_ui_tick
-            if dt > 0:
-                ui_fps = 0.9 * ui_fps + 0.1 * (1.0 / dt) if ui_fps > 0 else (1.0 / dt)
-            last_ui_tick = now
+        if headless:
+            while not stop_event.is_set():
+                stop_event.wait(0.2)
+        else:
+            while not stop_event.is_set():
+                now = time.monotonic()
+                dt = now - last_ui_tick
+                if dt > 0:
+                    ui_fps = 0.9 * ui_fps + 0.1 * (1.0 / dt) if ui_fps > 0 else (1.0 / dt)
+                last_ui_tick = now
 
-            current_frames = frames.snapshot()
-            tiles: list[np.ndarray] = []
-            for camera, title, direction, processor in zip(
-                cameras,
-                ("Camera 1 - FACE", "Camera 2 - PLATE / GATE"),
-                ("face", "plate"),
-                (face_processor, gate_processor),
-            ):
-                connected, stream_fps, reconnect_count = camera.stats()
-                current = current_frames[direction]
-                if not connected or current is None:
-                    tile = _make_offline_tile(title, reconnect_count, FRAME_WIDTH, FRAME_HEIGHT)
-                else:
-                    tile = (
-                        cv2.resize(current, (FRAME_WIDTH, FRAME_HEIGHT), interpolation=cv2.INTER_LINEAR)
-                        if current.shape[1] != FRAME_WIDTH or current.shape[0] != FRAME_HEIGHT
-                        else current
+                current_frames = frames.snapshot()
+                tiles: list[np.ndarray] = []
+                for camera, title, direction, processor in zip(
+                    cameras,
+                    ("Camera 1 - FACE", "Camera 2 - PLATE / GATE"),
+                    ("face", "plate"),
+                    (face_processor, gate_processor),
+                ):
+                    connected, stream_fps, reconnect_count = camera.stats()
+                    current = current_frames[direction]
+                    if not connected or current is None:
+                        tile = _make_offline_tile(title, reconnect_count, FRAME_WIDTH, FRAME_HEIGHT)
+                    else:
+                        tile = (
+                            cv2.resize(current, (FRAME_WIDTH, FRAME_HEIGHT), interpolation=cv2.INTER_LINEAR)
+                            if current.shape[1] != FRAME_WIDTH or current.shape[0] != FRAME_HEIGHT
+                            else current
+                        )
+                    tiles.append(
+                        _draw_camera_hud(tile, title, connected, stream_fps, ui_fps, reconnect_count, processor)
                     )
-                tiles.append(
-                    _draw_camera_hud(tile, title, connected, stream_fps, ui_fps, reconnect_count, processor)
-                )
 
-            combined = np.hstack(tiles)
-            cv2.imshow(window_name, combined)
-            key = cv2.waitKey(1) & 0xFF
-            if key in (ord("q"), 27):
-                break
-            time.sleep(0.005)
+                combined = np.hstack(tiles)
+                cv2.imshow(window_name, combined)
+                key = cv2.waitKey(1) & 0xFF
+                if key in (ord("q"), 27):
+                    break
+                time.sleep(0.005)
     except KeyboardInterrupt:
         print("\nĐã nhận Ctrl+C, đang đóng camera...")
     finally:
@@ -2577,7 +2827,8 @@ def main() -> None:
             worker.join(timeout=5)
         for camera in cameras:
             camera.join(timeout=5)
-        cv2.destroyAllWindows()
+        if not headless:
+            cv2.destroyAllWindows()
         active_arduino = gate_processor.arduino or arduino
         if active_arduino is not None and active_arduino.is_open:
             try:

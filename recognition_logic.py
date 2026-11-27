@@ -211,6 +211,11 @@ class FaceVerificationWindow:
         )
         return self.current_result()
 
+    def has_sample(self, identity: str, sample_key: str) -> bool:
+        return self.identity == identity and any(
+            sample.sample_key == sample_key for sample in self.samples
+        )
+
     def current_result(self) -> tuple[str, float | None, float | None]:
         matches = [sample for sample in self.samples if sample.matched]
         mismatches = [sample for sample in self.samples if not sample.matched]
