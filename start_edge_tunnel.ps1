@@ -89,12 +89,18 @@ function Sync-TunnelUrlToSupabase {
 
     for ($attempt = 1; $attempt -le 3; $attempt++) {
         try {
-            Invoke-RestMethod -Uri $endpoint -Method Post -Headers $headers -Body $payload -TimeoutSec 10 | Out-Null
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            Invoke-RestMethod -UseBasicParsing -UserAgent "SmartParkingEdgeSync/1.0" -Uri $endpoint -Method Post -Headers $headers -Body $payload -TimeoutSec 10 | Out-Null
             Write-Host "[SYNC OK] Da tu dong dong bo URL Tunnel len Supabase: $cleanUrl" -ForegroundColor Green
             Write-Host "[SYNC OK] Render va Vercel se tu cap nhat URL moi trong vai giay (khong can Redeploy)." -ForegroundColor Green
             return $true
         } catch {
-            Write-Host "[SYNC WARN] Lan thu $attempt/3 that bai: $($_.Exception.Message)" -ForegroundColor Yellow
+            $sbErr = ""
+            if ($_.Exception.Response -and $_.Exception.Response.Headers) {
+                $sbErr = $_.Exception.Response.Headers["sb-error-code"]
+            }
+            $suffix = if ($sbErr) { " [$sbErr]" } else { "" }
+            Write-Host "[SYNC WARN] Lan thu $attempt/3 that bai: $($_.Exception.Message)$suffix" -ForegroundColor Yellow
             if ($attempt -lt 3) {
                 Start-Sleep -Seconds 2
             }
