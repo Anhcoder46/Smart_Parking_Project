@@ -6,7 +6,7 @@ import DashboardApp from './components/layout/DashboardApp.jsx';
 
 function errorMessage(error) {
   if (error?.isAxiosError && !error.response) {
-    return 'Không kết nối được máy chủ API. Kiểm tra backend ở cổng 5000.';
+    return 'Không kết nối được máy chủ API. Nếu backend Render đang ngủ, hãy đợi 30–50 giây rồi thử lại.';
   }
   if (error?.response?.status >= 500) return 'Máy chủ hoặc cơ sở dữ liệu đang gặp sự cố.';
   return error?.response?.data?.error || error?.message || 'Không thể tải dữ liệu dashboard.';

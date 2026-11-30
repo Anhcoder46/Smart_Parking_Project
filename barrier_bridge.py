@@ -10,6 +10,7 @@ Supports two operating modes without COM-port conflicts:
 from __future__ import annotations
 
 import argparse
+import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import threading
@@ -21,7 +22,13 @@ from urllib.request import Request, urlopen
 import serial
 from serial.tools import list_ports
 
-from config import BARRIER_BRIDGE_HOST, BARRIER_BRIDGE_PORT, SERIAL_BAUD_RATE, SERIAL_PORT
+from config import (
+    BARRIER_BRIDGE_HOST,
+    BARRIER_BRIDGE_PORT,
+    BARRIER_BRIDGE_TOKEN,
+    SERIAL_BAUD_RATE,
+    SERIAL_PORT,
+)
 
 SERIAL_ACK_TIMEOUT_SECONDS = 1.2
 ARDUINO_PORT_HINTS = (
@@ -337,6 +344,7 @@ class BarrierBridgeServer:
         mode: str = "dual_camera",
         frame_provider: Any | None = None,
         stream_max_fps: float = 12.0,
+        auth_token: str = BARRIER_BRIDGE_TOKEN,
     ) -> None:
         self.controller = controller
         self.host = host
@@ -344,6 +352,7 @@ class BarrierBridgeServer:
         self.mode = mode
         self.frame_provider = frame_provider
         self.stream_max_fps = max(1.0, float(stream_max_fps))
+        self.auth_token = str(auth_token or "").strip()
         self.last_activity_at = time.monotonic()
         self.active_until = self.last_activity_at
         self._stop_requested = threading.Event()
@@ -365,6 +374,17 @@ class BarrierBridgeServer:
             def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
                 return
 
+            def _is_authorized(self) -> bool:
+                expected = bridge.auth_token
+                if not expected:
+                    return True
+                provided = (self.headers.get("X-Bridge-Token") or "").strip()
+                if not provided:
+                    auth_header = (self.headers.get("Authorization") or "").strip()
+                    if auth_header.lower().startswith("bearer "):
+                        provided = auth_header[7:].strip()
+                return bool(provided) and hmac.compare_digest(provided, expected)
+
             def _send_json(self, status_code: int, payload: dict[str, Any]) -> None:
                 body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
                 self.send_response(status_code)
@@ -373,6 +393,13 @@ class BarrierBridgeServer:
                 self.send_header("Access-Control-Allow-Origin", "*")
                 self.end_headers()
                 self.wfile.write(body)
+
+            def do_OPTIONS(self) -> None:  # noqa: N802
+                self.send_response(204)
+                self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Bridge-Token")
+                self.end_headers()
 
             def _send_jpeg_snapshot(self, role: str) -> None:
                 if bridge.frame_provider is None:
@@ -445,6 +472,9 @@ class BarrierBridgeServer:
             def do_GET(self) -> None:  # noqa: N802
                 parsed = urlparse(self.path)
                 if parsed.path == "/status":
+                    if not self._is_authorized():
+                        self._send_json(401, {"ok": False, "detail": "Thiếu hoặc sai X-Bridge-Token."})
+                        return
                     bridge._touch_activity()
                     probe = "probe=1" in parsed.query or "probe=true" in parsed.query.lower()
                     status = bridge.controller.query_hardware_status(probe=probe)
@@ -472,6 +502,10 @@ class BarrierBridgeServer:
 
             def do_POST(self) -> None:  # noqa: N802
                 parsed = urlparse(self.path)
+                if parsed.path in {"/shutdown", "/command"} and not self._is_authorized():
+                    self._send_json(401, {"ok": False, "detail": "Thiếu hoặc sai X-Bridge-Token."})
+                    return
+
                 if parsed.path == "/shutdown":
                     if bridge.mode != "standalone":
                         self._send_json(
@@ -551,11 +585,15 @@ def request_standalone_shutdown(
     host: str = BARRIER_BRIDGE_HOST,
     port: int = BARRIER_BRIDGE_PORT,
     timeout: float = 0.6,
+    auth_token: str = BARRIER_BRIDGE_TOKEN,
 ) -> bool:
     """Ask any running standalone bridge to release its COM port before dual_camera connects."""
     url = f"http://{host}:{int(port)}/shutdown"
     request = Request(url, data=b"{}", method="POST")
     request.add_header("Content-Type", "application/json")
+    clean_token = str(auth_token or "").strip()
+    if clean_token:
+        request.add_header("X-Bridge-Token", clean_token)
     try:
         with urlopen(request, timeout=timeout) as response:
             if response.status == 200:
@@ -572,6 +610,7 @@ def _run_standalone_cli() -> None:
     parser.add_argument("--host", default=BARRIER_BRIDGE_HOST)
     parser.add_argument("--port", type=int, default=BARRIER_BRIDGE_PORT)
     parser.add_argument("--idle-timeout", type=float, default=20.0)
+    parser.add_argument("--token", default=BARRIER_BRIDGE_TOKEN)
     args = parser.parse_args()
 
     controller = StandaloneArduinoController(SERIAL_PORT, SERIAL_BAUD_RATE)
@@ -582,6 +621,7 @@ def _run_standalone_cli() -> None:
         host=args.host,
         port=args.port,
         mode="standalone",
+        auth_token=args.token,
     )
     server.start()
     print(f"[BARRIER BRIDGE] Standalone bridge running at http://{args.host}:{args.port}")

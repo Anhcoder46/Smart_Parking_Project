@@ -7,7 +7,7 @@ const API_BASE_URL = (import.meta.env.VITE_API_URL || 'http://localhost:5000')
 
 const api = axios.create({
   baseURL: API_BASE_URL,
-  timeout: 15000,
+  timeout: 45000,
 });
 
 api.interceptors.request.use(async (config) => {
@@ -35,7 +35,7 @@ export function extractApiError(error) {
   if (!error?.response) {
     return {
       code: 'NETWORK_ERROR',
-      message: 'Không thể kết nối máy chủ API. Vui lòng kiểm tra dịch vụ Backend đang chạy ở cổng 5000.',
+      message: 'Không thể kết nối máy chủ API. Nếu backend đang khởi động lại trên Render, vui lòng đợi 30–50 giây rồi thử lại.',
     };
   }
 
@@ -97,7 +97,7 @@ export async function fetchActivityLogs(params = {}, { signal } = {}) {
 
 export async function checkApiHealth({ signal } = {}) {
   const { data } = await axios.get(`${API_BASE_URL}/health`, {
-    timeout: 5000,
+    timeout: 15000,
     signal,
   });
   return data;

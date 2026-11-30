@@ -360,7 +360,7 @@ export default function OverviewPage({
                           {error ? (
                             <EmptyState
                               title="Chưa kết nối được máy chủ"
-                              message="Hãy kiểm tra backend Node.js (cổng 5000) và thử lại."
+                              message="Không kết nối được máy chủ API. Nếu backend Render đang khởi động lại, hãy đợi 30–50 giây rồi thử lại."
                               onRetry={onRefresh}
                             />
                           ) : (

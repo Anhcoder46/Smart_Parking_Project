@@ -25,11 +25,15 @@ const rawOrigins = (
   'http://localhost:5173,http://127.0.0.1:5173'
 )
   .split(',')
-  .map((origin) => origin.trim())
+  .map((origin) => origin.trim().replace(/\/+$/, ''))
   .filter(Boolean);
+
+const rawBridgeUrl = (process.env.BARRIER_BRIDGE_URL || '').trim();
+const defaultBridgeUrl = process.env.NODE_ENV === 'production' ? '' : 'http://127.0.0.1:5055';
 
 export const config = {
   port: Number(process.env.PORT || 5000),
   origins: expandLocalOrigins(rawOrigins),
-  barrierBridgeUrl: (process.env.BARRIER_BRIDGE_URL || 'http://127.0.0.1:5055').replace(/\/+$/, ''),
+  barrierBridgeUrl: (rawBridgeUrl || defaultBridgeUrl).replace(/\/+$/, ''),
+  barrierBridgeToken: (process.env.BARRIER_BRIDGE_TOKEN || '').trim(),
 };

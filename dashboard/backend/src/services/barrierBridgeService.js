@@ -9,8 +9,9 @@ const __dirname = path.dirname(__filename);
 const PROJECT_ROOT = path.resolve(__dirname, '../../../..');
 const BRIDGE_SCRIPT_PATH = path.join(PROJECT_ROOT, 'barrier_bridge.py');
 
-const STATUS_TIMEOUT_MS = 800;
-const COMMAND_TIMEOUT_MS = 6000;
+const LOCAL_STATUS_TIMEOUT_MS = 800;
+const REMOTE_STATUS_TIMEOUT_MS = 4500;
+const COMMAND_TIMEOUT_MS = 8000;
 const SPAWN_READY_TIMEOUT_MS = 6500;
 const SPAWN_POLL_INTERVAL_MS = 250;
 
@@ -81,10 +82,40 @@ function isConnectionRefusedError(error) {
   return code === 'ECONNREFUSED' || message.includes('fetch failed') || message.includes('econnrefused');
 }
 
-async function fetchBridgeJson(pathname, { method = 'GET', body, timeoutMs = STATUS_TIMEOUT_MS } = {}) {
+function getStatusTimeoutMs() {
+  return parseLocalBridgeTarget().isLocal ? LOCAL_STATUS_TIMEOUT_MS : REMOTE_STATUS_TIMEOUT_MS;
+}
+
+function unconfiguredBridgePayload() {
+  return standbyHardwarePayload(
+    'Chưa cấu hình BARRIER_BRIDGE_URL (Cloudflare Tunnel) tới máy trạm Arduino.',
+  );
+}
+
+function unauthorizedBridgePayload() {
+  return {
+    bridgeRunning: true,
+    connected: false,
+    port: null,
+    mode: 'unauthorized',
+    barrier: 'UNKNOWN',
+    beep: 'UNKNOWN',
+    detail: 'Xác thực BARRIER_BRIDGE_TOKEN giữa Backend và máy trạm không khớp.',
+  };
+}
+
+async function fetchBridgeJson(pathname, { method = 'GET', body, timeoutMs = LOCAL_STATUS_TIMEOUT_MS } = {}) {
+  const headers = {};
+  if (body) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (config.barrierBridgeToken) {
+    headers['X-Bridge-Token'] = config.barrierBridgeToken;
+  }
+
   const response = await fetch(`${config.barrierBridgeUrl}${pathname}`, {
     method,
-    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    headers: Object.keys(headers).length ? headers : undefined,
     body: body ? JSON.stringify(body) : undefined,
     signal: AbortSignal.timeout(timeoutMs),
   });
@@ -99,11 +130,18 @@ async function fetchBridgeJson(pathname, { method = 'GET', body, timeoutMs = STA
 }
 
 export async function getBarrierBridgeStatus() {
+  if (!config.barrierBridgeUrl) {
+    return unconfiguredBridgePayload();
+  }
+
   try {
     const { response, data } = await fetchBridgeJson('/status', {
       method: 'GET',
-      timeoutMs: STATUS_TIMEOUT_MS,
+      timeoutMs: getStatusTimeoutMs(),
     });
+    if (response.status === 401 || response.status === 403) {
+      return unauthorizedBridgePayload();
+    }
     if (response.ok && data) {
       return formatHardwarePayload(data);
     }
@@ -120,7 +158,7 @@ export async function ensureStandaloneBridge() {
 
   pendingStandaloneLaunch = (async () => {
     const target = parseLocalBridgeTarget();
-    if (!target.isLocal || !existsSync(BRIDGE_SCRIPT_PATH)) {
+    if (!config.barrierBridgeUrl || !target.isLocal || !existsSync(BRIDGE_SCRIPT_PATH)) {
       return false;
     }
 
@@ -155,7 +193,7 @@ export async function ensureStandaloneBridge() {
       try {
         const { response } = await fetchBridgeJson('/status', {
           method: 'GET',
-          timeoutMs: STATUS_TIMEOUT_MS,
+          timeoutMs: LOCAL_STATUS_TIMEOUT_MS,
         });
         if (response.ok) {
           return true;
@@ -175,12 +213,27 @@ export async function ensureStandaloneBridge() {
 }
 
 export async function sendBarrierBridgeCommand(action) {
+  if (!config.barrierBridgeUrl) {
+    return {
+      ok: false,
+      action,
+      hardware: unconfiguredBridgePayload(),
+    };
+  }
+
   const attemptCommand = async (timeoutMs) => {
     const { response, data } = await fetchBridgeJson('/command', {
       method: 'POST',
       body: { action },
       timeoutMs,
     });
+    if (response.status === 401 || response.status === 403) {
+      return {
+        ok: false,
+        action,
+        hardware: unauthorizedBridgePayload(),
+      };
+    }
     return {
       ok: Boolean(response.ok && data?.ok),
       action,
