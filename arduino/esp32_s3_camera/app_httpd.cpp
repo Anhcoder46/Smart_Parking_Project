@@ -426,6 +426,13 @@ static esp_err_t cmd_handler(httpd_req_t *req) {
     res = s->set_wb_mode(s, val);
   } else if (!strcmp(variable, "ae_level")) {
     res = s->set_ae_level(s, val);
+  } else if (!strcmp(variable, "sharpness")) {
+    res = (s->set_sharpness != nullptr) ? s->set_sharpness(s, val) : 0;
+  } else if (!strcmp(variable, "denoise")) {
+    if (s->set_denoise != nullptr) {
+      s->set_denoise(s, val);
+    }
+    res = 0;
   }
 #if defined(LED_GPIO_NUM)
   else if (!strcmp(variable, "led_intensity")) {

@@ -156,7 +156,7 @@ void setup() {
                   ESP.getPsramSize());
   } else {
     config.frame_size = FRAMESIZE_VGA;
-    config.jpeg_quality = 14;
+    config.jpeg_quality = 10;
     config.fb_location = CAMERA_FB_IN_DRAM;
     config.fb_count = 1;
     config.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
@@ -177,7 +177,7 @@ void setup() {
 
   sensor_t *s = esp_camera_sensor_get();
   if (s != nullptr) {
-    // 1. VGA 640x480 khop voi kich thuoc xu ly cua ung dung AI tren may chu.
+    // 1. SVGA 800x600 (neu co PSRAM) de lay net chi tiet hon, giu ty le 4:3 nhu webcam.
     if (psramFound()) {
       s->set_framesize(s, CAMERA_FRAME_SIZE);
     } else {
@@ -199,40 +199,47 @@ void setup() {
     s->set_dcw(s, 1);            // Downsize EN
     s->set_special_effect(s, 0); // Khong ap hieu ung mau
 
-    // 3. Thiet lap thong so phoi sang theo dung dong cam bien (s->id.PID)
+    // 3. Thiet lap thong so anh giong webcam theo dung dong cam bien (s->id.PID)
     if (s->id.PID == OV3660_PID || s->id.PID == OV5640_PID) {
       // OV3660 / OV5640: Brightness [-3..3], Contrast [-3..3], AE Level [-5..5],
-      // Gainceiling nhan gia tri thanh ghi [0..511] (16 = 1X, 248 ~= 16X, 511 ~= 32X).
+      // Gainceiling nhan gia tri thanh ghi [0..511] (16 = 1X, 320 ~= 20X, 511 ~= 32X).
       // Luu y: Truyen enum GAINCEILING_64X (=5) se khien tran gain gan bang 0 va anh rat toi!
       if (s->id.PID == OV3660_PID) {
         s->set_vflip(s, 1);
       }
-      s->set_gainceiling(s, (gainceiling_t)248);  // ~16X (co the tang toi 384-511 neu van toi)
-      s->set_brightness(s, 2);                    // Tang bu sang (+2 trong dai -3..3)
-      s->set_contrast(s, -1);                     // Giam tuong phan (-1) chong bet den khuon mat
-      s->set_ae_level(s, 3);                      // Uu tien keo sang chu the nguoc sang (+3/-5..5)
-      s->set_saturation(s, -1);                   // Giam nhe bao hoa mau cho tu nhien
-      s->set_sharpness(s, 1);                     // Do net vua phai, tranh nhieu hat khi gain cao
-      Serial.printf("[CAM] Da ap cau hinh chong toi cho cam bien OV3660/OV5640 (PID=0x%x).\n",
+      s->set_gainceiling(s, (gainceiling_t)320);  // ~20X: keo sang trong nha giong webcam nhung khong nhieu hat
+      s->set_brightness(s, 1);                    // Tang sang nhe (+1), tranh mo duc nen nhu +2/+3
+      s->set_contrast(s, 1);                      // Tang tuong phan (+1) cho anh co chieu sau & ro net
+      s->set_ae_level(s, 4);                      // Nang muc phoi sang tu dong (+4) khi quay trong phong
+      s->set_saturation(s, 0);                    // Mau sac tu nhien trung tinh
+      s->set_sharpness(s, 2);                     // Tang do sac net (+2) cho chi tiet khuon mat & chu
+      if (s->set_denoise != nullptr) {
+        s->set_denoise(s, 2);                     // Khu nhieu hat vung toi ma van giu do net
+      }
+      Serial.printf("[CAM] Da ap cau hinh anh sac net cho cam bien OV3660/OV5640 (PID=0x%x).\n",
                     s->id.PID);
     } else if (s->id.PID == OV2640_PID) {
       // OV2640: Brightness [-2..2], Contrast [-2..2], AE Level [-2..2],
       // Gainceiling dung enum GAINCEILING_2X..GAINCEILING_128X.
       s->set_gainceiling(s, GAINCEILING_32X);     // Noi tran AGC len 32X cho phong thieu sang
       s->set_brightness(s, 1);                    // Tang bu sang (+1 trong dai -2..2)
-      s->set_contrast(s, 0);                      // Giu tuong phan 0 tranh bet vung toi
+      s->set_contrast(s, 1);                      // Tang tuong phan (+1) cho anh sac net giong webcam
       s->set_ae_level(s, 2);                      // Bu phoi sang toi da (+2 trong dai -2..2)
       s->set_saturation(s, 0);
-      s->set_sharpness(s, 1);
-      Serial.printf("[CAM] Da ap cau hinh chong toi cho cam bien OV2640 (PID=0x%x).\n",
+      s->set_sharpness(s, 2);
+      if (s->set_denoise != nullptr) {
+        s->set_denoise(s, 2);
+      }
+      Serial.printf("[CAM] Da ap cau hinh anh sac net cho cam bien OV2640 (PID=0x%x).\n",
                     s->id.PID);
     } else {
       // Fallback an toan cho cac cam bien khac
       s->set_gainceiling(s, GAINCEILING_16X);
       s->set_brightness(s, 1);
-      s->set_contrast(s, 0);
+      s->set_contrast(s, 1);
       s->set_ae_level(s, 2);
       s->set_saturation(s, 0);
+      s->set_sharpness(s, 1);
       Serial.printf("[CAM] Da ap cau hinh mac dinh cho cam bien PID=0x%x.\n", s->id.PID);
     }
 

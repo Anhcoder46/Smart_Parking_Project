@@ -13,6 +13,7 @@ import unicodedata
 import uuid
 from pathlib import Path
 from typing import Any
+from urllib.error import HTTPError
 from urllib.parse import urlencode, urlparse
 from urllib.request import urlopen, urlretrieve
 
@@ -49,6 +50,7 @@ from config import (
     LOW_LIGHT_GAMMA,
     LOW_LIGHT_LUMA_THRESHOLD,
     OCR_EARLY_EXIT_CONFIDENCE,
+    OCR_FAST_LOCK_CONFIDENCE,
     OCR_MIN_CHAR_CONFIDENCE,
     OCR_MIN_CONFIDENCE,
     OCR_MIN_LAPLACIAN_VARIANCE,
@@ -92,12 +94,12 @@ ARDUINO_PORT_HINTS = (
     "vid:2a03", "vid:1a86", "usb serial port", "usb serial device",
 )
 SESSION_FACE_CACHE_TTL_SECONDS = 300.0
-NO_PLATE_RESET_SECONDS = 2.0
-VEHICLE_COOLDOWN_SECONDS = 10.0
+NO_PLATE_RESET_SECONDS = 1.2
+VEHICLE_COOLDOWN_SECONDS = 5.0
+LOCKED_PLATE_WAIT_TIMEOUT_SECONDS = 8.0
 RECONNECT_DELAY_SECONDS = 2.0
-# YuNet/SFace is substantially heavier than drawing the camera preview. Reuse
-# the most recent embedding across alternating frames.
-FACE_RECOGNITION_FRAME_INTERVAL = 2
+# Chạy YuNet/SFace trên mọi frame của camera khuôn mặt để xác thực nhanh hơn.
+FACE_RECOGNITION_FRAME_INTERVAL = 1
 PEER_FACE_MAX_AGE_SECONDS = 2.0
 FACE_VERIFICATION_MISS_GRACE_SECONDS = 2.0
 FACE_DIAGNOSTIC_LOG_INTERVAL_SECONDS = 1.5
@@ -299,14 +301,14 @@ class YuNetSFaceEngine:
                     ]
                     if patch.size:
                         eye_visibility.append((float(np.mean(patch)), float(np.std(patch))))
-                if any(mean_luma < 38.0 and contrast < 17.0 for mean_luma, contrast in eye_visibility):
+                if any(mean_luma < 25.0 and contrast < 12.0 for mean_luma, contrast in eye_visibility):
                     reasons.append("eye region too dark or occluded")
 
                 lower_face = gray[
                     int(height * 0.56):max(int(height * 0.57), int(height * 0.94)),
                     int(width * 0.20):max(int(width * 0.21), int(width * 0.80)),
                 ]
-                if lower_face.size and float(np.std(lower_face)) < 9.0:
+                if lower_face.size and float(np.std(lower_face)) < 6.0:
                     reasons.append("lower face may be covered")
         return sharpness, not reasons, "; ".join(reasons)
 
@@ -516,10 +518,14 @@ def sync_esp32_camera_settings(camera_url: str, label: str = "") -> None:
             ("wpc", 1),
             ("raw_gma", 1),
             ("lenc", 1),
-            ("gainceiling", 248),  # ~16X trên dải 0..511 của OV3660/OV5640
-            ("contrast", -1),
-            ("brightness", 2),
-            ("ae_level", 3),
+            ("quality", 8),
+            ("gainceiling", 320),  # ~20X trên dải 0..511 của OV3660/OV5640
+            ("contrast", 1),
+            ("brightness", 1),
+            ("saturation", 0),
+            ("ae_level", 4),
+            ("sharpness", 2),
+            ("denoise", 2),
         ]
     else:
         params = [
@@ -533,10 +539,13 @@ def sync_esp32_camera_settings(camera_url: str, label: str = "") -> None:
             ("wpc", 1),
             ("raw_gma", 1),
             ("lenc", 1),
+            ("quality", 8),
             ("gainceiling", 4),    # GAINCEILING_32X trên OV2640
-            ("contrast", 0),
+            ("contrast", 1),
             ("brightness", 1),
+            ("saturation", 0),
             ("ae_level", 2),
+            ("sharpness", 2),
         ]
 
     applied = 0
@@ -545,6 +554,9 @@ def sync_esp32_camera_settings(camera_url: str, label: str = "") -> None:
         try:
             with urlopen(f"{base_url}/control?{query}", timeout=2.0):
                 applied += 1
+        except HTTPError:
+            # Firmware cũ trên ESP32 có thể chưa hỗ trợ biến mới (ví dụ sharpness/denoise)
+            continue
         except Exception:
             break
     if applied > 0:
@@ -732,7 +744,12 @@ class LatestFrameCamera:
                             print(f"[{self.name}] Mất frame; đang kết nối lại.")
                             break
                         if frame.shape[1] != FRAME_WIDTH or frame.shape[0] != FRAME_HEIGHT:
-                            frame = cv2.resize(frame, (FRAME_WIDTH, FRAME_HEIGHT), interpolation=cv2.INTER_LINEAR)
+                            interp = (
+                                cv2.INTER_AREA
+                                if frame.shape[1] > FRAME_WIDTH or frame.shape[0] > FRAME_HEIGHT
+                                else cv2.INTER_LINEAR
+                            )
+                            frame = cv2.resize(frame, (FRAME_WIDTH, FRAME_HEIGHT), interpolation=interp)
                         now = time.monotonic()
                         with self.lock:
                             self.frame = frame
@@ -875,13 +892,17 @@ class GateProcessor:
         self.last_output: np.ndarray | None = None
         self.last_face_boxes: list[tuple[int, int, int, int]] = []
         self.last_log_time = 0.0
-        # Vote Lock cho nhận diện biển số (nới lỏng: chỉ cần 1 hoặc 2 khung hình trùng nhau là chốt)
+        # Vote Lock cho nhận diện biển số (khóa nhanh nếu 1 frame OCR đạt >= OCR_FAST_LOCK_CONFIDENCE)
         self.vote_threshold = VOTE_LOCK_THRESHOLD
-        self.plate_vote_lock = PlateVoteLock(VOTE_LOCK_THRESHOLD, VOTE_WINDOW_SIZE)
+        self.plate_vote_lock = PlateVoteLock(
+            VOTE_LOCK_THRESHOLD, VOTE_WINDOW_SIZE, OCR_FAST_LOCK_CONFIDENCE
+        )
         self.candidate_plate = ""
         self.candidate_count = 0
         self.locked_plate = ""
         self.locked_plate_conf = 0.0
+        self.locked_plate_at = 0.0
+        self.locked_plate_box: tuple[int, int, int, int] | None = None
         self.cached_face_boxes: list[tuple[int, int, int, int]] = []
         self.cached_face_observations: list[FaceObservation] = []
         self.cached_face_frame: np.ndarray | None = None
@@ -1438,17 +1459,13 @@ class GateProcessor:
                     accepted_candidates.append(
                         (normalize_plate(accepted_plate[0]), accepted_plate[0], accepted_plate[1])
                     )
-            # Two independent preprocessing variants agreeing is a safer
-            # early exit than trusting one high-confidence OCR guess.
+            # Thoát sớm ngay khi 1 biến thể đạt độ tin cậy cao hoặc 2 biến thể khớp nhau.
             if accepted_candidates:
+                if max(candidate[2] for candidate in accepted_candidates) >= OCR_EARLY_EXIT_CONFIDENCE:
+                    break
                 counts = Counter(candidate[0] for candidate in accepted_candidates)
                 if max(counts.values(), default=0) >= 2:
-                    matching_candidates = [
-                        candidate for candidate in accepted_candidates
-                        if candidate[0] == max(counts, key=counts.get)
-                    ]
-                    if max(candidate[2] for candidate in matching_candidates) >= OCR_EARLY_EXIT_CONFIDENCE:
-                        break
+                    break
 
         if accepted_candidates:
             grouped: dict[str, list[tuple[str, str, float]]] = {}
@@ -1851,6 +1868,8 @@ class GateProcessor:
                     self.plate_vote_lock.clear()
                     self.locked_plate = ""
                     self.locked_plate_conf = 0.0
+                    self.locked_plate_at = 0.0
+                    self.locked_plate_box = None
                     self._reset_face_windows()
 
         self.processed_frame_count += 1
@@ -1859,114 +1878,151 @@ class GateProcessor:
         face_roi = frame
         plate_roi = frame
 
-        # ==========================================================
-        # 1. Quét YOLO và OCR trên toàn khung hình (không bị cắt cứng ROI)
-        # ==========================================================
-        candidate_boxes, all_detections = self._plate_boxes(plate_roi)
-
-        # Emit periodic diagnostics even when YOLO sees nothing, so a missing
-        # plate can be distinguished from OCR rejection in the console.
-        if now - self.last_log_time > 1.5:
-            if all_detections:
-                det_summary = ", ".join(f"{lbl}:{c:.2f}@{box}" for lbl, c, box in all_detections)
-                print(f"[{self.direction.upper()} YOLO] Detections: {det_summary}")
-            else:
-                print(f"[{self.direction.upper()} YOLO] No objects detected in the frame.")
-            self.last_log_time = now
-
-        # Vẽ bounding box tất cả các vật thể YOLO phát hiện được (màu cam nhạt)
-        for label, conf, (bx1, by1, bx2, by2) in all_detections:
-            cv2.rectangle(output, (bx1, by1), (bx2, by2), (255, 140, 0), 1)
-            cv2.putText(
-                output,
-                f"{label} {conf:.2f}",
-                (bx1, max(16, by1 - 4)),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.45,
-                (255, 140, 0),
-                1,
+        if (
+            self.locked_plate
+            and self.locked_plate_at > 0.0
+            and now - self.locked_plate_at >= LOCKED_PLATE_WAIT_TIMEOUT_SECONDS
+        ):
+            self.plate_vote_lock.clear()
+            self.locked_plate = ""
+            self.locked_plate_conf = 0.0
+            self.locked_plate_at = 0.0
+            self.locked_plate_box = None
+            self.candidate_plate = ""
+            self.candidate_count = 0
+            self.last_open_plate = ""
+            self.last_alarm_plate = ""
+            self._reset_face_windows(
+                reason="hết thời gian chờ khuôn mặt cho biển số đã khóa"
             )
 
+        # ==========================================================
+        # 1. Quét YOLO và OCR trên toàn khung hình (bỏ qua nếu đã khóa biển số)
+        # ==========================================================
+        candidate_boxes: list[tuple[int, int, int, int]] = []
+        all_detections: list[tuple[str, float, tuple[int, int, int, int]]] = []
+        fallback_boxes: list[tuple[int, int, int, int]] = []
         plate_text = ""
         plate_confidence = 0.0
         ocr_observation = ""
         ocr_observation_confidence = 0.0
         selected_box: tuple[int, int, int, int] | None = None
 
-        # Run OCR only on detector crops or plate-shaped contour crops.
-        for box in candidate_boxes:
-            text, conf, observation, observation_conf = self._read_plate(frame, box)
-            if observation_conf > ocr_observation_confidence:
-                ocr_observation = observation
-                ocr_observation_confidence = observation_conf
-            if conf > plate_confidence:
-                plate_text, plate_confidence, selected_box = text, conf, box
+        if self.locked_plate:
+            plate_text = self.locked_plate
+            plate_confidence = self.locked_plate_conf
+            ocr_observation = self.locked_plate
+            ocr_observation_confidence = self.locked_plate_conf
+            selected_box = self.locked_plate_box
+            plate_valid = True
+            self.latest_plate = self.locked_plate
+        else:
+            candidate_boxes, all_detections = self._plate_boxes(plate_roi)
 
-        # A detector box may still be too loose for OCR. Search for plate-shaped
-        # contour crops when YOLO misses the plate or its proposed crops fail OCR.
-        fallback_boxes: list[tuple[int, int, int, int]] = []
-        if ENABLE_CONTOUR_OCR_FALLBACK and not plate_text:
-            fallback_boxes = self._contour_plate_boxes(frame)
-            for fallback_box in fallback_boxes:
-                if fallback_box in candidate_boxes:
-                    continue
-                fb_text, fb_conf, fb_observation, fb_observation_conf = self._read_plate(
-                    frame, fallback_box
+            # Emit periodic diagnostics even when YOLO sees nothing, so a missing
+            # plate can be distinguished from OCR rejection in the console.
+            if now - self.last_log_time > 1.5:
+                if all_detections:
+                    det_summary = ", ".join(f"{lbl}:{c:.2f}@{box}" for lbl, c, box in all_detections)
+                    print(f"[{self.direction.upper()} YOLO] Detections: {det_summary}")
+                else:
+                    print(f"[{self.direction.upper()} YOLO] No objects detected in the frame.")
+                self.last_log_time = now
+
+            # Vẽ bounding box tất cả các vật thể YOLO phát hiện được (màu cam nhạt)
+            for label, conf, (bx1, by1, bx2, by2) in all_detections:
+                cv2.rectangle(output, (bx1, by1), (bx2, by2), (255, 140, 0), 1)
+                cv2.putText(
+                    output,
+                    f"{label} {conf:.2f}",
+                    (bx1, max(16, by1 - 4)),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.45,
+                    (255, 140, 0),
+                    1,
                 )
-                if fb_observation_conf > ocr_observation_confidence:
-                    ocr_observation = fb_observation
-                    ocr_observation_confidence = fb_observation_conf
-                if fb_conf > plate_confidence:
-                    plate_text, plate_confidence, selected_box = fb_text, fb_conf, fallback_box
 
-        plate_valid = bool(
-            plate_text
-            and is_valid_plate_format(plate_text)
-            and plate_confidence >= OCR_MIN_CONFIDENCE
-        )
-        if (candidate_boxes or fallback_boxes) and self.processed_frame_count % 30 == 0:
-            print(
-                f"[{self.direction.upper()} OCR] source={'detector+contour fallback' if fallback_boxes else 'detector'} "
-                f"crops={len(candidate_boxes) + len(fallback_boxes)} "
-                f"raw={ocr_observation or 'none'} raw_conf={ocr_observation_confidence:.2f} "
-                f"accepted={plate_text or 'none'} conf={plate_confidence:.2f} "
-                f"valid={plate_valid}"
+            # Run OCR only on detector crops or plate-shaped contour crops.
+            for box in candidate_boxes:
+                text, conf, observation, observation_conf = self._read_plate(frame, box)
+                if observation_conf > ocr_observation_confidence:
+                    ocr_observation = observation
+                    ocr_observation_confidence = observation_conf
+                if conf > plate_confidence:
+                    plate_text, plate_confidence, selected_box = text, conf, box
+                if plate_text and plate_confidence >= OCR_EARLY_EXIT_CONFIDENCE:
+                    break
+
+            # A detector box may still be too loose for OCR. Search for plate-shaped
+            # contour crops when YOLO misses the plate or its proposed crops fail OCR.
+            if ENABLE_CONTOUR_OCR_FALLBACK and not plate_text:
+                fallback_boxes = self._contour_plate_boxes(frame)
+                for fallback_box in fallback_boxes:
+                    if fallback_box in candidate_boxes:
+                        continue
+                    fb_text, fb_conf, fb_observation, fb_observation_conf = self._read_plate(
+                        frame, fallback_box
+                    )
+                    if fb_observation_conf > ocr_observation_confidence:
+                        ocr_observation = fb_observation
+                        ocr_observation_confidence = fb_observation_conf
+                    if fb_conf > plate_confidence:
+                        plate_text, plate_confidence, selected_box = fb_text, fb_conf, fallback_box
+                    if plate_text and plate_confidence >= OCR_EARLY_EXIT_CONFIDENCE:
+                        break
+
+            plate_valid = bool(
+                plate_text
+                and is_valid_plate_format(plate_text)
+                and plate_confidence >= OCR_MIN_CONFIDENCE
             )
-        if plate_valid:
-            if (
-                self.last_seen_plate_at
-                and now - self.last_seen_plate_at >= NO_PLATE_RESET_SECONDS
-            ):
+            if (candidate_boxes or fallback_boxes) and self.processed_frame_count % 30 == 0:
+                print(
+                    f"[{self.direction.upper()} OCR] source={'detector+contour fallback' if fallback_boxes else 'detector'} "
+                    f"crops={len(candidate_boxes) + len(fallback_boxes)} "
+                    f"raw={ocr_observation or 'none'} raw_conf={ocr_observation_confidence:.2f} "
+                    f"accepted={plate_text or 'none'} conf={plate_confidence:.2f} "
+                    f"valid={plate_valid}"
+                )
+            if plate_valid:
+                if (
+                    self.last_seen_plate_at
+                    and now - self.last_seen_plate_at >= NO_PLATE_RESET_SECONDS
+                ):
+                    self.last_open_plate = ""
+                    self.last_alarm_plate = ""
+                self.last_seen_plate_at = now
+            else:
+                plate_text = ""
+                plate_confidence = 0.0
+
+            self.locked_plate = self.plate_vote_lock.observe(
+                plate_text, plate_confidence, plate_valid
+            )
+            self.locked_plate_conf = self.plate_vote_lock.locked_confidence
+            self.candidate_plate = self.locked_plate or plate_text
+            self.candidate_count = self.plate_vote_lock.vote_count
+            if self.locked_plate:
+                self.locked_plate_at = now
+                self.locked_plate_box = selected_box
+                self.latest_plate = self.locked_plate
+            elif plate_valid:
+                self.latest_status = (
+                    f"Confirming plate {plate_text}: {self.candidate_count}/"
+                    f"{self.vote_threshold} matching votes"
+                )
+            elif now - self.last_seen_plate_at >= NO_PLATE_RESET_SECONDS:
+                self.latest_plate = "Not detected"
+                self.candidate_plate = ""
+                self.candidate_count = 0
+                self.plate_vote_lock.clear()
+                self.locked_plate = ""
+                self.locked_plate_conf = 0.0
+                self.locked_plate_at = 0.0
+                self.locked_plate_box = None
                 self.last_open_plate = ""
                 self.last_alarm_plate = ""
-            self.last_seen_plate_at = now
-        else:
-            plate_text = ""
-            plate_confidence = 0.0
-
-        self.locked_plate = self.plate_vote_lock.observe(
-            plate_text, plate_confidence, plate_valid
-        )
-        self.locked_plate_conf = self.plate_vote_lock.locked_confidence
-        self.candidate_plate = self.locked_plate or plate_text
-        self.candidate_count = self.plate_vote_lock.vote_count
-        if self.locked_plate:
-            self.latest_plate = self.locked_plate
-        elif plate_valid:
-            self.latest_status = (
-                f"Confirming plate {plate_text}: {self.candidate_count}/"
-                f"{self.vote_threshold} matching votes"
-            )
-        elif now - self.last_seen_plate_at >= NO_PLATE_RESET_SECONDS:
-            self.latest_plate = "Not detected"
-            self.candidate_plate = ""
-            self.candidate_count = 0
-            self.plate_vote_lock.clear()
-            self.locked_plate = ""
-            self.locked_plate_conf = 0.0
-            self.last_open_plate = ""
-            self.last_alarm_plate = ""
-            self._reset_face_windows()
+                self._reset_face_windows()
 
         # Access control is driven only by a completed majority vote lock.
         target_plate = self.locked_plate

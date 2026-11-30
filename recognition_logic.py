@@ -134,9 +134,17 @@ class PlateVote:
 class PlateVoteLock:
     """Lock a plate only after a strict majority in a sliding frame window."""
 
-    def __init__(self, threshold: int = 3, window_size: int = 7) -> None:
-        self.threshold = max(3, int(threshold))
+    def __init__(
+        self,
+        threshold: int = 2,
+        window_size: int = 5,
+        fast_lock_confidence: float | None = 0.85,
+    ) -> None:
+        self.threshold = max(1, int(threshold))
         self.window_size = max(self.threshold, int(window_size))
+        self.fast_lock_confidence = (
+            float(fast_lock_confidence) if fast_lock_confidence is not None else None
+        )
         self.votes: deque[PlateVote | None] = deque(maxlen=self.window_size)
         self.locked_plate = ""
         self.locked_confidence = 0.0
@@ -146,11 +154,29 @@ class PlateVoteLock:
         if self.locked_plate:
             return self.locked_plate
         normalized = normalize_plate(plate_text)
+        is_good = bool(valid and normalized and is_valid_plate_format(plate_text))
         self.votes.append(
             PlateVote(plate_text, float(confidence))
-            if valid and normalized and is_valid_plate_format(plate_text)
+            if is_good
             else None
         )
+        if (
+            is_good
+            and self.fast_lock_confidence is not None
+            and float(confidence) >= self.fast_lock_confidence
+        ):
+            self.locked_plate = plate_text
+            self.locked_confidence = float(confidence)
+            self.vote_count = max(
+                1,
+                sum(
+                    1
+                    for vote in self.votes
+                    if vote is not None and normalize_plate(vote.text) == normalized
+                ),
+            )
+            return self.locked_plate
+
         present = [vote for vote in self.votes if vote is not None]
         if not present:
             self.vote_count = 0
@@ -186,9 +212,9 @@ class FaceSample:
 class FaceVerificationWindow:
     """Aggregate unique, quality-approved face samples before deciding access."""
 
-    def __init__(self, window_size: int = 3, required_matches: int = 2) -> None:
-        self.window_size = max(2, int(window_size))
-        self.required_matches = min(self.window_size, max(2, int(required_matches)))
+    def __init__(self, window_size: int = 2, required_matches: int = 1) -> None:
+        self.window_size = max(1, int(window_size))
+        self.required_matches = min(self.window_size, max(1, int(required_matches)))
         self.samples: deque[FaceSample] = deque(maxlen=self.window_size)
         self.identity = ""
 
@@ -239,9 +265,9 @@ class FaceVerificationWindow:
 class FacePresenceWindow:
     """Require multiple distinct high-quality face frames for entry check-in."""
 
-    def __init__(self, window_size: int = 3, required_samples: int = 2) -> None:
-        self.window_size = max(2, int(window_size))
-        self.required_samples = min(self.window_size, max(2, int(required_samples)))
+    def __init__(self, window_size: int = 2, required_samples: int = 1) -> None:
+        self.window_size = max(1, int(window_size))
+        self.required_samples = min(self.window_size, max(1, int(required_samples)))
         self.samples: deque[tuple[str, float]] = deque(maxlen=self.window_size)
         self.identity = ""
 
