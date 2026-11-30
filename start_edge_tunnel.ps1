@@ -24,6 +24,22 @@ function Read-DotEnvValue {
     return ""
 }
 
+function Get-ConfigValue {
+    param(
+        [string]$Key,
+        [string]$DefaultValue = ""
+    )
+    $envVal = [Environment]::GetEnvironmentVariable($Key)
+    if (-not [string]::IsNullOrWhiteSpace($envVal)) {
+        return $envVal.Trim()
+    }
+    $dotVal = Read-DotEnvValue -FilePath $EnvPath -Key $Key
+    if (-not [string]::IsNullOrWhiteSpace($dotVal)) {
+        return $dotVal.Trim()
+    }
+    return $DefaultValue
+}
+
 function Resolve-Cloudflared {
     $cmd = Get-Command cloudflared -ErrorAction SilentlyContinue
     if ($cmd) {
@@ -42,6 +58,51 @@ function Resolve-Cloudflared {
     return ""
 }
 
+function Sync-TunnelUrlToSupabase {
+    param(
+        [string]$TunnelUrl,
+        [string]$SupabaseUrl,
+        [string]$ServiceKey
+    )
+
+    $cleanUrl = ($TunnelUrl | Out-String).Trim().TrimEnd("/")
+    if ($cleanUrl -notmatch "^https://") {
+        return $false
+    }
+
+    if ([string]::IsNullOrWhiteSpace($SupabaseUrl) -or [string]::IsNullOrWhiteSpace($ServiceKey)) {
+        Write-Host "[SYNC WARN] Thieu SUPABASE_URL hoac SUPABASE_SERVICE_ROLE_KEY trong .env; bo qua tu dong dong bo." -ForegroundColor Yellow
+        return $false
+    }
+
+    $endpoint = ($SupabaseUrl.Trim().TrimEnd("/")) + "/rest/v1/system_logs"
+    $headers = @{
+        "apikey"        = $ServiceKey
+        "Authorization" = "Bearer $ServiceKey"
+        "Content-Type"  = "application/json"
+        "Prefer"        = "return=minimal"
+    }
+    $payload = @{
+        action_type = "EDGE_TUNNEL_SYNC"
+        description = $cleanUrl
+    } | ConvertTo-Json -Compress
+
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        try {
+            Invoke-RestMethod -Uri $endpoint -Method Post -Headers $headers -Body $payload -TimeoutSec 10 | Out-Null
+            Write-Host "[SYNC OK] Da tu dong dong bo URL Tunnel len Supabase: $cleanUrl" -ForegroundColor Green
+            Write-Host "[SYNC OK] Render va Vercel se tu cap nhat URL moi trong vai giay (khong can Redeploy)." -ForegroundColor Green
+            return $true
+        } catch {
+            Write-Host "[SYNC WARN] Lan thu $attempt/3 that bai: $($_.Exception.Message)" -ForegroundColor Yellow
+            if ($attempt -lt 3) {
+                Start-Sleep -Seconds 2
+            }
+        }
+    }
+    return $false
+}
+
 $cloudflaredExe = Resolve-Cloudflared
 if (-not $cloudflaredExe) {
     Write-Host "[ERROR] Chua tim thay 'cloudflared'." -ForegroundColor Red
@@ -50,30 +111,51 @@ if (-not $cloudflaredExe) {
     exit 1
 }
 
-$bridgePort = if ($env:BARRIER_BRIDGE_PORT) { $env:BARRIER_BRIDGE_PORT } else { Read-DotEnvValue -FilePath $EnvPath -Key "BARRIER_BRIDGE_PORT" }
-if (-not $bridgePort) {
-    $bridgePort = "5055"
-}
-
-$bridgeToken = if ($env:BARRIER_BRIDGE_TOKEN) { $env:BARRIER_BRIDGE_TOKEN } else { Read-DotEnvValue -FilePath $EnvPath -Key "BARRIER_BRIDGE_TOKEN" }
+$bridgePort = Get-ConfigValue -Key "BARRIER_BRIDGE_PORT" -DefaultValue "5055"
+$bridgeToken = Get-ConfigValue -Key "BARRIER_BRIDGE_TOKEN"
 if (-not $bridgeToken) {
     Write-Host "[CANH BAO] BARRIER_BRIDGE_TOKEN dang trong trong .env! Ai biet URL tunnel co the goi /command." -ForegroundColor Yellow
 } else {
     Write-Host "[OK] Da bat xac thuc BARRIER_BRIDGE_TOKEN cho /status, /command, /shutdown." -ForegroundColor Green
 }
 
-$tunnelToken = if ($env:CLOUDFLARE_TUNNEL_TOKEN) { $env:CLOUDFLARE_TUNNEL_TOKEN } else { Read-DotEnvValue -FilePath $EnvPath -Key "CLOUDFLARE_TUNNEL_TOKEN" }
+$supabaseUrl = Get-ConfigValue -Key "SUPABASE_URL"
+$serviceKey = Get-ConfigValue -Key "SUPABASE_SERVICE_ROLE_KEY"
+$tunnelToken = Get-ConfigValue -Key "CLOUDFLARE_TUNNEL_TOKEN"
+$publicUrl = Get-ConfigValue -Key "EDGE_TUNNEL_PUBLIC_URL"
 
-Write-Host "[INFO] Hay dam bao ban da chay 'python main.py' tren may tram." -ForegroundColor Cyan
+Write-Host "[INFO] Hay dam bao ban da chay 'python main.py --headless' tren may tram." -ForegroundColor Cyan
 
 if ($tunnelToken) {
+    if ($publicUrl) {
+        Sync-TunnelUrlToSupabase -TunnelUrl $publicUrl -SupabaseUrl $supabaseUrl -ServiceKey $serviceKey | Out-Null
+    }
     Write-Host "[TUNNEL] Dang chay Named Cloudflare Tunnel..." -ForegroundColor Cyan
     & $cloudflaredExe tunnel run --token $tunnelToken
 } else {
     $targetUrl = "http://127.0.0.1:$bridgePort"
     Write-Host "[TUNNEL] Dang chay Quick Tunnel toi $targetUrl ..." -ForegroundColor Cyan
-    Write-Host "[HUONG DAN] Copy URL 'https://...trycloudflare.com' ben duoi vao:" -ForegroundColor Yellow
-    Write-Host "  - Render -> BARRIER_BRIDGE_URL" -ForegroundColor Yellow
-    Write-Host "  - Vercel -> VITE_AI_STREAM_URL (sau do Redeploy frontend)" -ForegroundColor Yellow
-    & $cloudflaredExe tunnel --url $targetUrl
+    Write-Host "[AUTO SYNC] Script se tu bat URL 'https://...trycloudflare.com' va dong bo len Supabase." -ForegroundColor Cyan
+
+    $lastSyncedUrl = ""
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        & $cloudflaredExe tunnel --url $targetUrl 2>&1 | ForEach-Object {
+            $line = $_.ToString()
+            Write-Host $line
+            if ($line -match "(https://[a-zA-Z0-9-]+\.trycloudflare\.com)") {
+                $detectedUrl = $Matches[1].TrimEnd("/")
+                if ($detectedUrl -and $detectedUrl -ne $lastSyncedUrl) {
+                    Start-Sleep -Seconds 3
+                    $synced = Sync-TunnelUrlToSupabase -TunnelUrl $detectedUrl -SupabaseUrl $supabaseUrl -ServiceKey $serviceKey
+                    if ($synced) {
+                        $lastSyncedUrl = $detectedUrl
+                    }
+                }
+            }
+        }
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
 }

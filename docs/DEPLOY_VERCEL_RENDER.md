@@ -68,21 +68,19 @@
 
 ---
 
-## 5. Kết nối Camera Live & Barie từ Máy Trạm (Cloudflare Tunnel)
+## 5. Kết nối Camera Live & Barie từ Máy Trạm (Cloudflare Tunnel — Tự động đồng bộ)
 
 1. Mở terminal tại thư mục gốc dự án trên máy trạm và chạy AI + cầu nối phần cứng:
    ```powershell
-   .\.venv\Scripts\python.exe main.py
+   .\.venv\Scripts\python.exe main.py --headless
    ```
 2. Mở một terminal khác tại thư mục gốc và chạy script Tunnel:
    ```powershell
    .\start_edge_tunnel.ps1
    ```
-   - **Quick Tunnel (demo):** Script in ra URL dạng `https://<random>.trycloudflare.com`.
-   - **Named Tunnel (ổn định lâu dài):** Nếu đã tạo Named Tunnel trên Cloudflare Zero Trust, đặt `CLOUDFLARE_TUNNEL_TOKEN=<token>` vào `.env` ở thư mục gốc rồi chạy lại `.\start_edge_tunnel.ps1`.
-3. Gắn URL HTTPS của Tunnel vào:
-   - **Render:** `BARRIER_BRIDGE_URL=https://<tunnel-domain>` (và đảm bảo `BARRIER_BRIDGE_TOKEN` khớp với `.env` máy trạm).
-   - **Vercel:** `VITE_AI_STREAM_URL=https://<tunnel-domain>` → vào **Deployments → Redeploy** (vì biến `VITE_*` được đóng gói lúc `vite build`).
+   - **Quick Tunnel (mặc định, 0 đồng):** Script tự bắt URL `https://<random>.trycloudflare.com` mới và **tự động đồng bộ lên Supabase** (`action_type = EDGE_TUNNEL_SYNC` trong `system_logs`).
+   - **Render Backend & Vercel Frontend** tự động lấy URL mới nhất qua API & Realtime trong vài giây — **không cần sửa biến môi trường hay Redeploy Vercel/Render** mỗi khi tắt/bật lại máy trạm.
+   - **Named Tunnel (tùy chọn):** Nếu đã tạo Named Tunnel trên Cloudflare Zero Trust, đặt `CLOUDFLARE_TUNNEL_TOKEN=<token>` và `EDGE_TUNNEL_PUBLIC_URL=https://<domain>` vào `.env` ở thư mục gốc rồi chạy lại `.\start_edge_tunnel.ps1`.
 
 ---
 

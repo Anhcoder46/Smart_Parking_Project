@@ -25,11 +25,9 @@ import { formatLicensePlate } from '../utils/licensePlate.js';
 const BARRIER_OPEN_DURATION_MS = 5000;
 const BARRIER_ALERT_HOLD_MS = 5000;
 
-const AI_STREAM_BASE_URL = (
+const FALLBACK_AI_STREAM_BASE_URL = (
   import.meta.env.VITE_AI_STREAM_URL || 'http://127.0.0.1:5055'
 ).replace(/\/+$/, '');
-const FACE_AI_STREAM_URL = `${AI_STREAM_BASE_URL}/stream/face`;
-const PLATE_AI_STREAM_URL = `${AI_STREAM_BASE_URL}/stream/plate`;
 
 function resolveFaceVerdict(scan) {
   if (!scan) {
@@ -355,6 +353,13 @@ export default function ControlStationPage({ realtime, onNavigate, onNotify }) {
     };
   }, [clearBarrierTimers, loadBarrierHardwareStatus]);
 
+  useEffect(() => {
+    if (!gateState.aiStreamUrl) return undefined;
+    const controller = new AbortController();
+    loadBarrierHardwareStatus({ signal: controller.signal });
+    return () => controller.abort();
+  }, [gateState.aiStreamUrl, loadBarrierHardwareStatus]);
+
   const handleRefreshAll = useCallback(() => {
     refresh();
     loadBarrierHardwareStatus();
@@ -390,6 +395,14 @@ export default function ControlStationPage({ realtime, onNavigate, onNotify }) {
   const latestPlateText = latestScan?.license_plate
     ? formatLicensePlate(latestScan.license_plate)
     : 'CHỜ QUÉT';
+
+  const activeStreamBaseUrl = (
+    gateState.aiStreamUrl || FALLBACK_AI_STREAM_BASE_URL
+  ).replace(/\/+$/, '');
+  const faceAiStreamUrl = `${activeStreamBaseUrl}/stream/face`;
+  const plateAiStreamUrl = `${activeStreamBaseUrl}/stream/plate`;
+  const faceSnapshotUrl = `${activeStreamBaseUrl}/snapshot/face`;
+  const plateSnapshotUrl = `${activeStreamBaseUrl}/snapshot/plate`;
 
   return (
     <div className="page-stack control-station-page">
@@ -485,7 +498,8 @@ export default function ControlStationPage({ realtime, onNavigate, onNotify }) {
               title="Camera khuôn mặt"
               role="face"
               lane={lane}
-              streamUrl={FACE_AI_STREAM_URL}
+              streamUrl={faceAiStreamUrl}
+              snapshotUrl={faceSnapshotUrl}
               onNotify={onNotify}
             />
             <CameraViewportCard
@@ -493,7 +507,8 @@ export default function ControlStationPage({ realtime, onNavigate, onNotify }) {
               title="Camera biển số"
               role="plate"
               lane={lane}
-              streamUrl={PLATE_AI_STREAM_URL}
+              streamUrl={plateAiStreamUrl}
+              snapshotUrl={plateSnapshotUrl}
               onNotify={onNotify}
             />
           </div>

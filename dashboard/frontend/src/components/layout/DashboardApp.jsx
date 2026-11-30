@@ -139,6 +139,7 @@ export default function DashboardApp({
     const { data, error: queryError } = await supabase
       .from('system_logs')
       .select('id, action_type, description, created_at')
+      .neq('action_type', 'EDGE_TUNNEL_SYNC')
       .order('created_at', { ascending: false })
       .limit(10);
     if (queryError) throw queryError;
@@ -162,7 +163,8 @@ export default function DashboardApp({
       .on(
         'postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'system_logs' },
-        () => {
+        (payload) => {
+          if (payload?.new?.action_type === 'EDGE_TUNNEL_SYNC') return;
           loadNotifications().catch((loadError) => {
             showNotificationError(loadError, 'Không thể làm mới thông báo Supabase');
           });

@@ -5,6 +5,8 @@ import { supabase } from '../services/supabase.js';
 const EMPTY_STATE = {
   parkedCount: 0,
   maxCapacity: 50,
+  aiStreamUrl: '',
+  aiStreamUpdatedAt: null,
   latestOverall: null,
   latestByDirection: {
     entry: null,
@@ -13,6 +15,18 @@ const EMPTY_STATE = {
   recentFeed: [],
   meta: null,
 };
+
+function extractSyncedStreamUrl(raw) {
+  const match = String(raw || '').match(/https:\/\/[^\s"'<>]+/i);
+  if (!match) return '';
+  try {
+    const parsed = new URL(match[0]);
+    if (parsed.protocol !== 'https:') return '';
+    return parsed.origin.replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
 
 function rememberEventId(idSet, id) {
   if (id === undefined || id === null) return true;
@@ -65,6 +79,8 @@ export function useLiveGateState({ onParkingEvent, onSecurityAlert } = {}) {
       setGateState({
         parkedCount: data?.parkedCount ?? 0,
         maxCapacity: data?.maxCapacity ?? 50,
+        aiStreamUrl: data?.aiStreamUrl || '',
+        aiStreamUpdatedAt: data?.aiStreamUpdatedAt || null,
         latestOverall: data?.latestOverall || null,
         latestByDirection: {
           entry: data?.latestByDirection?.entry || null,
@@ -200,6 +216,18 @@ export function useLiveGateState({ onParkingEvent, onSecurityAlert } = {}) {
           const row = payload?.new;
           if (!row || !rememberEventId(seenSystemIdsRef.current, row.id)) return;
           const actionType = String(row.action_type || '').toUpperCase();
+          if (actionType === 'EDGE_TUNNEL_SYNC') {
+            const syncedUrl = extractSyncedStreamUrl(row.description);
+            if (syncedUrl) {
+              setGateState((prev) => ({
+                ...prev,
+                aiStreamUrl: syncedUrl,
+                aiStreamUpdatedAt: row.created_at || null,
+              }));
+            }
+            scheduleSilentRefresh();
+            return;
+          }
           const desc = String(row.description || '').toUpperCase();
           if (
             !actionType.startsWith('MANUAL_BARRIER_') &&

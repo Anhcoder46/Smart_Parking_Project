@@ -253,6 +253,7 @@ export async function getActivityLogs(req, res) {
         const { data: sysData, error: sysError } = await supabaseAdmin
           .from('system_logs')
           .select('id, action_type, description, created_at')
+          .neq('action_type', 'EDGE_TUNNEL_SYNC')
           .gte('created_at', minTime)
           .lte('created_at', maxTime)
           .order('created_at', { ascending: false })

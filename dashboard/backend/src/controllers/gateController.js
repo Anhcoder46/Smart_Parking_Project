@@ -1,5 +1,10 @@
 import { supabaseAdmin } from '../config/supabase.js';
-import { getBarrierBridgeStatus, sendBarrierBridgeCommand } from '../services/barrierBridgeService.js';
+import {
+  EDGE_TUNNEL_SYNC_ACTION,
+  getBarrierBridgeStatus,
+  resolveActiveBridgeUrl,
+  sendBarrierBridgeCommand,
+} from '../services/barrierBridgeService.js';
 
 const SIGNED_URL_EXPIRY_SECONDS = 60 * 60;
 const SIGNED_URL_REFRESH_BUFFER_MS = 50 * 60 * 1000;
@@ -145,6 +150,7 @@ export async function getLiveGateState(_req, res) {
       latestExitResult,
       recentLogsResult,
       systemLogsResult,
+      bridgeInfo,
     ] = await Promise.all([
       supabaseAdmin
         .from('current_parked_vehicles')
@@ -178,9 +184,11 @@ export async function getLiveGateState(_req, res) {
       supabaseAdmin
         .from('system_logs')
         .select('id, action_type, description, created_at')
+        .neq('action_type', EDGE_TUNNEL_SYNC_ACTION)
         .order('created_at', { ascending: false })
         .order('id', { ascending: false })
         .limit(10),
+      resolveActiveBridgeUrl(),
     ]);
 
     if (latestEntryResult.error) throw latestEntryResult.error;
@@ -275,6 +283,8 @@ export async function getLiveGateState(_req, res) {
     return res.json({
       parkedCount,
       maxCapacity,
+      aiStreamUrl: bridgeInfo?.url || null,
+      aiStreamUpdatedAt: bridgeInfo?.updatedAt || null,
       latestOverall,
       latestByDirection: {
         entry: latestEntry,

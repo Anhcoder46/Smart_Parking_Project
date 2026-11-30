@@ -8,6 +8,11 @@ import {
   WifiOff,
 } from 'lucide-react';
 
+const MJPEG_CONNECT_FALLBACK_MS = 4500;
+const SNAPSHOT_POLL_INTERVAL_MS = 250;
+const SNAPSHOT_RETRY_DELAY_MS = 600;
+const SNAPSHOT_MAX_CONSECUTIVE_ERRORS = 3;
+
 function isMixedContentUrl(url) {
   if (typeof window === 'undefined' || !url) return false;
   if (window.location.protocol !== 'https:') return false;
@@ -18,6 +23,19 @@ function isMixedContentUrl(url) {
   } catch {
     return false;
   }
+}
+
+function deriveSnapshotUrl(streamUrl, snapshotUrl) {
+  const explicit = String(snapshotUrl || '').trim();
+  if (explicit) return explicit;
+  const trimmed = String(streamUrl || '').trim();
+  if (!trimmed) return '';
+  return trimmed.replace(/\/stream\/(face|plate)(\?.*)?$/i, '/snapshot/$1$2');
+}
+
+function appendQueryParam(url, key, value) {
+  const sep = url.includes('?') ? '&' : '?';
+  return `${url}${sep}${key}=${encodeURIComponent(String(value))}`;
 }
 
 function buildSnapshotFilename(indexLabel) {
@@ -35,9 +53,12 @@ export default function CameraViewportCard({
   role,
   lane,
   streamUrl = '',
+  snapshotUrl = '',
   onNotify,
 }) {
   const [networkState, setNetworkState] = useState('connecting'); // 'connecting' | 'live' | 'error'
+  const [transportMode, setTransportMode] = useState('mjpeg'); // 'mjpeg' | 'snapshot'
+  const [snapshotSrc, setSnapshotSrc] = useState('');
   const [reloadNonce, setReloadNonce] = useState(0);
   const [mirrored, setMirrored] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -46,15 +67,120 @@ export default function CameraViewportCard({
   const imgRef = useRef(null);
 
   const trimmedUrl = streamUrl.trim();
+  const resolvedSnapshotUrl = useMemo(
+    () => deriveSnapshotUrl(trimmedUrl, snapshotUrl),
+    [trimmedUrl, snapshotUrl],
+  );
   const mixedContentBlocked = isMixedContentUrl(trimmedUrl);
+  const canUseSnapshotFallback = Boolean(
+    resolvedSnapshotUrl && !isMixedContentUrl(resolvedSnapshotUrl),
+  );
 
   useEffect(() => {
+    setTransportMode('mjpeg');
+    setSnapshotSrc('');
     if (!trimmedUrl || mixedContentBlocked) {
       setNetworkState('error');
       return;
     }
     setNetworkState('connecting');
-  }, [trimmedUrl, mixedContentBlocked, reloadNonce]);
+  }, [trimmedUrl, resolvedSnapshotUrl, mixedContentBlocked, reloadNonce]);
+
+  // Mobile browsers (especially iOS Safari) often stall on infinite MJPEG over HTTP/2 tunnels.
+  // Fall back to snapshot polling if MJPEG does not deliver its first frame in time.
+  useEffect(() => {
+    if (
+      transportMode !== 'mjpeg' ||
+      networkState !== 'connecting' ||
+      !trimmedUrl ||
+      mixedContentBlocked ||
+      !canUseSnapshotFallback
+    ) {
+      return undefined;
+    }
+
+    const timer = window.setTimeout(() => {
+      setTransportMode('snapshot');
+    }, MJPEG_CONNECT_FALLBACK_MS);
+
+    return () => window.clearTimeout(timer);
+  }, [transportMode, networkState, trimmedUrl, mixedContentBlocked, canUseSnapshotFallback]);
+
+  // Snapshot fallback polling loop (offscreen preload to avoid flicker)
+  useEffect(() => {
+    if (
+      transportMode !== 'snapshot' ||
+      !canUseSnapshotFallback ||
+      networkState === 'error'
+    ) {
+      return undefined;
+    }
+
+    let cancelled = false;
+    let timerId = null;
+    let activeImg = null;
+    let consecutiveErrors = 0;
+
+    const scheduleNext = (delayMs) => {
+      if (cancelled) return;
+      window.clearTimeout(timerId);
+      timerId = window.setTimeout(loadNextFrame, delayMs);
+    };
+
+    const loadNextFrame = () => {
+      if (cancelled) return;
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        scheduleNext(500);
+        return;
+      }
+
+      const nextUrl = appendQueryParam(resolvedSnapshotUrl, '_t', Date.now());
+      const loader = new Image();
+      loader.crossOrigin = 'anonymous';
+      activeImg = loader;
+
+      loader.onload = () => {
+        if (cancelled || activeImg !== loader) return;
+        consecutiveErrors = 0;
+        setSnapshotSrc(nextUrl);
+        setNetworkState('live');
+        scheduleNext(SNAPSHOT_POLL_INTERVAL_MS);
+      };
+
+      loader.onerror = () => {
+        if (cancelled || activeImg !== loader) return;
+        consecutiveErrors += 1;
+        if (consecutiveErrors >= SNAPSHOT_MAX_CONSECUTIVE_ERRORS) {
+          setNetworkState('error');
+          return;
+        }
+        scheduleNext(SNAPSHOT_RETRY_DELAY_MS);
+      };
+
+      loader.src = nextUrl;
+    };
+
+    const handleVisibility = () => {
+      if (!cancelled && document.visibilityState === 'visible') {
+        window.clearTimeout(timerId);
+        loadNextFrame();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    loadNextFrame();
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timerId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (activeImg) {
+        activeImg.onload = null;
+        activeImg.onerror = null;
+        activeImg = null;
+      }
+    };
+  }, [transportMode, canUseSnapshotFallback, resolvedSnapshotUrl, networkState, reloadNonce]);
 
   useEffect(() => {
     const handleFsChange = () => {
@@ -66,10 +192,10 @@ export default function CameraViewportCard({
 
   const streamImageSrc = useMemo(() => {
     if (!trimmedUrl || mixedContentBlocked) return '';
+    if (transportMode === 'snapshot') return snapshotSrc;
     if (!reloadNonce) return trimmedUrl;
-    const sep = trimmedUrl.includes('?') ? '&' : '?';
-    return `${trimmedUrl}${sep}_r=${reloadNonce}`;
-  }, [trimmedUrl, mixedContentBlocked, reloadNonce]);
+    return appendQueryParam(trimmedUrl, '_r', reloadNonce);
+  }, [trimmedUrl, mixedContentBlocked, transportMode, snapshotSrc, reloadNonce]);
 
   const statusMeta = useMemo(() => {
     if (networkState === 'live') {
@@ -91,6 +217,22 @@ export default function CameraViewportCard({
 
   const handleReconnect = () => {
     setReloadNonce((n) => n + 1);
+  };
+
+  const handleImageLoad = () => {
+    if (transportMode === 'mjpeg') {
+      setNetworkState('live');
+    }
+  };
+
+  const handleImageError = () => {
+    if (transportMode === 'mjpeg') {
+      if (canUseSnapshotFallback) {
+        setTransportMode('snapshot');
+      } else {
+        setNetworkState('error');
+      }
+    }
   };
 
   const handleToggleFullscreen = async () => {
@@ -221,15 +363,15 @@ export default function CameraViewportCard({
         {streamImageSrc && networkState !== 'error' && (
           <img
             ref={imgRef}
-            key={streamImageSrc}
+            key={transportMode === 'mjpeg' ? streamImageSrc : 'snapshot-live'}
             src={streamImageSrc}
             crossOrigin="anonymous"
             alt={`${title} trực tiếp`}
             className={`cam-media ${mirrored ? 'is-mirrored' : ''} ${
               networkState === 'live' ? 'opacity-100' : 'opacity-0'
             }`}
-            onLoad={() => setNetworkState('live')}
-            onError={() => setNetworkState('error')}
+            onLoad={handleImageLoad}
+            onError={handleImageError}
           />
         )}
 
@@ -252,10 +394,10 @@ export default function CameraViewportCard({
             </strong>
             <p>
               {mixedContentBlocked
-                ? 'Trang web đang chạy HTTPS nên trình duyệt chặn luồng nội bộ HTTP. Hãy cấu hình VITE_AI_STREAM_URL bằng URL HTTPS (Cloudflare Tunnel).'
+                ? 'Trang web đang chạy HTTPS nên trình duyệt chặn luồng nội bộ HTTP. Hãy chạy .\\start_edge_tunnel.ps1 trên máy trạm để tự đồng bộ URL HTTPS lên hệ thống.'
                 : !trimmedUrl
                   ? 'Chưa cấu hình URL luồng AI.'
-                  : `Chưa nhận được luồng AI từ ${trimmedUrl}. Hãy đảm bảo đang chạy python main.py (hoặc python main.py --headless).`}
+                  : `Chưa nhận được luồng AI từ ${trimmedUrl}. Hãy đảm bảo trên máy trạm đang chạy cả "python main.py --headless" và ".\\start_edge_tunnel.ps1".`}
             </p>
             <div className="cam-overlay-actions">
               <button type="button" className="cam-overlay-btn" onClick={handleReconnect}>

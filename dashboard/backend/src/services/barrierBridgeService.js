@@ -3,19 +3,27 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { config } from '../config/index.js';
+import { supabaseAdmin } from '../config/supabase.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PROJECT_ROOT = path.resolve(__dirname, '../../../..');
 const BRIDGE_SCRIPT_PATH = path.join(PROJECT_ROOT, 'barrier_bridge.py');
 
+export const EDGE_TUNNEL_SYNC_ACTION = 'EDGE_TUNNEL_SYNC';
+
 const LOCAL_STATUS_TIMEOUT_MS = 800;
 const REMOTE_STATUS_TIMEOUT_MS = 4500;
 const COMMAND_TIMEOUT_MS = 8000;
 const SPAWN_READY_TIMEOUT_MS = 6500;
 const SPAWN_POLL_INTERVAL_MS = 250;
+const SYNC_CACHE_TTL_MS = 10000;
+const SYNC_NEGATIVE_CACHE_TTL_MS = 5000;
 
 let pendingStandaloneLaunch = null;
+let cachedSyncedUrl = '';
+let cachedSyncedAt = null;
+let cacheExpiresAt = 0;
 
 function resolvePythonExecutable() {
   const candidates = process.platform === 'win32'
@@ -34,9 +42,21 @@ function resolvePythonExecutable() {
   return 'python';
 }
 
-function parseLocalBridgeTarget() {
+function sanitizeHttpsUrl(raw) {
+  const match = String(raw || '').match(/https:\/\/[^\s"'<>]+/i);
+  if (!match) return '';
   try {
-    const parsed = new URL(config.barrierBridgeUrl);
+    const parsed = new URL(match[0]);
+    if (parsed.protocol !== 'https:') return '';
+    return parsed.origin.replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+
+function parseLocalBridgeTarget(bridgeUrl = config.barrierBridgeUrl) {
+  try {
+    const parsed = new URL(bridgeUrl);
     const isLocal = parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost';
     const port = Number(parsed.port || (parsed.protocol === 'https:' ? 443 : 80));
     return {
@@ -47,6 +67,74 @@ function parseLocalBridgeTarget() {
   } catch {
     return { isLocal: false, host: '127.0.0.1', port: 5055 };
   }
+}
+
+export async function resolveActiveBridgeUrl({ forceRefresh = false } = {}) {
+  const autoSync =
+    process.env.BARRIER_BRIDGE_AUTO_SYNC !== 'false' &&
+    (process.env.NODE_ENV === 'production' ||
+      process.env.BARRIER_BRIDGE_AUTO_SYNC === 'true' ||
+      !parseLocalBridgeTarget(config.barrierBridgeUrl).isLocal);
+
+  if (!autoSync) {
+    return {
+      url: config.barrierBridgeUrl,
+      source: config.barrierBridgeUrl ? 'env-local' : 'unconfigured',
+      updatedAt: null,
+    };
+  }
+
+  const now = Date.now();
+  if (!forceRefresh && now < cacheExpiresAt) {
+    if (cachedSyncedUrl) {
+      return {
+        url: cachedSyncedUrl,
+        source: 'supabase-sync',
+        updatedAt: cachedSyncedAt,
+      };
+    }
+    return {
+      url: config.barrierBridgeUrl,
+      source: config.barrierBridgeUrl ? 'env' : 'unconfigured',
+      updatedAt: null,
+    };
+  }
+
+  try {
+    const { data, error } = await supabaseAdmin
+      .from('system_logs')
+      .select('description, created_at')
+      .eq('action_type', EDGE_TUNNEL_SYNC_ACTION)
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (!error && data?.description) {
+      const syncedUrl = sanitizeHttpsUrl(data.description);
+      if (syncedUrl) {
+        cachedSyncedUrl = syncedUrl;
+        cachedSyncedAt = data.created_at || null;
+        cacheExpiresAt = Date.now() + SYNC_CACHE_TTL_MS;
+        return {
+          url: syncedUrl,
+          source: 'supabase-sync',
+          updatedAt: cachedSyncedAt,
+        };
+      }
+    }
+  } catch (err) {
+    console.warn('[TUNNEL SYNC WARNING] Failed to resolve synced bridge URL:', err?.message || err);
+  }
+
+  cachedSyncedUrl = '';
+  cachedSyncedAt = null;
+  cacheExpiresAt = Date.now() + SYNC_NEGATIVE_CACHE_TTL_MS;
+  return {
+    url: config.barrierBridgeUrl,
+    source: config.barrierBridgeUrl ? 'env' : 'unconfigured',
+    updatedAt: null,
+  };
 }
 
 function formatHardwarePayload(data, fallbackMode = 'unknown') {
@@ -82,8 +170,8 @@ function isConnectionRefusedError(error) {
   return code === 'ECONNREFUSED' || message.includes('fetch failed') || message.includes('econnrefused');
 }
 
-function getStatusTimeoutMs() {
-  return parseLocalBridgeTarget().isLocal ? LOCAL_STATUS_TIMEOUT_MS : REMOTE_STATUS_TIMEOUT_MS;
+function getStatusTimeoutMs(bridgeUrl) {
+  return parseLocalBridgeTarget(bridgeUrl).isLocal ? LOCAL_STATUS_TIMEOUT_MS : REMOTE_STATUS_TIMEOUT_MS;
 }
 
 function unconfiguredBridgePayload() {
@@ -104,7 +192,7 @@ function unauthorizedBridgePayload() {
   };
 }
 
-async function fetchBridgeJson(pathname, { method = 'GET', body, timeoutMs = LOCAL_STATUS_TIMEOUT_MS } = {}) {
+async function fetchBridgeJson(baseUrl, pathname, { method = 'GET', body, timeoutMs = LOCAL_STATUS_TIMEOUT_MS } = {}) {
   const headers = {};
   if (body) {
     headers['Content-Type'] = 'application/json';
@@ -113,7 +201,7 @@ async function fetchBridgeJson(pathname, { method = 'GET', body, timeoutMs = LOC
     headers['X-Bridge-Token'] = config.barrierBridgeToken;
   }
 
-  const response = await fetch(`${config.barrierBridgeUrl}${pathname}`, {
+  const response = await fetch(`${baseUrl}${pathname}`, {
     method,
     headers: Object.keys(headers).length ? headers : undefined,
     body: body ? JSON.stringify(body) : undefined,
@@ -130,14 +218,15 @@ async function fetchBridgeJson(pathname, { method = 'GET', body, timeoutMs = LOC
 }
 
 export async function getBarrierBridgeStatus() {
-  if (!config.barrierBridgeUrl) {
+  const resolved = await resolveActiveBridgeUrl();
+  if (!resolved.url) {
     return unconfiguredBridgePayload();
   }
 
-  try {
-    const { response, data } = await fetchBridgeJson('/status', {
+  const fetchStatusFromUrl = async (targetUrl) => {
+    const { response, data } = await fetchBridgeJson(targetUrl, '/status', {
       method: 'GET',
-      timeoutMs: getStatusTimeoutMs(),
+      timeoutMs: getStatusTimeoutMs(targetUrl),
     });
     if (response.status === 401 || response.status === 403) {
       return unauthorizedBridgePayload();
@@ -146,19 +235,31 @@ export async function getBarrierBridgeStatus() {
       return formatHardwarePayload(data);
     }
     return standbyHardwarePayload(data?.detail);
+  };
+
+  try {
+    return await fetchStatusFromUrl(resolved.url);
   } catch {
+    const refreshed = await resolveActiveBridgeUrl({ forceRefresh: true });
+    if (refreshed.url && refreshed.url !== resolved.url) {
+      try {
+        return await fetchStatusFromUrl(refreshed.url);
+      } catch {
+        return standbyHardwarePayload();
+      }
+    }
     return standbyHardwarePayload();
   }
 }
 
-export async function ensureStandaloneBridge() {
+export async function ensureStandaloneBridge(bridgeUrl = config.barrierBridgeUrl) {
   if (pendingStandaloneLaunch) {
     return pendingStandaloneLaunch;
   }
 
   pendingStandaloneLaunch = (async () => {
-    const target = parseLocalBridgeTarget();
-    if (!config.barrierBridgeUrl || !target.isLocal || !existsSync(BRIDGE_SCRIPT_PATH)) {
+    const target = parseLocalBridgeTarget(bridgeUrl);
+    if (!bridgeUrl || !target.isLocal || !existsSync(BRIDGE_SCRIPT_PATH)) {
       return false;
     }
 
@@ -191,7 +292,7 @@ export async function ensureStandaloneBridge() {
     const deadline = Date.now() + SPAWN_READY_TIMEOUT_MS;
     while (Date.now() < deadline) {
       try {
-        const { response } = await fetchBridgeJson('/status', {
+        const { response } = await fetchBridgeJson(bridgeUrl, '/status', {
           method: 'GET',
           timeoutMs: LOCAL_STATUS_TIMEOUT_MS,
         });
@@ -213,7 +314,8 @@ export async function ensureStandaloneBridge() {
 }
 
 export async function sendBarrierBridgeCommand(action) {
-  if (!config.barrierBridgeUrl) {
+  const resolved = await resolveActiveBridgeUrl();
+  if (!resolved.url) {
     return {
       ok: false,
       action,
@@ -221,8 +323,8 @@ export async function sendBarrierBridgeCommand(action) {
     };
   }
 
-  const attemptCommand = async (timeoutMs) => {
-    const { response, data } = await fetchBridgeJson('/command', {
+  const attemptCommand = async (targetUrl, timeoutMs) => {
+    const { response, data } = await fetchBridgeJson(targetUrl, '/command', {
       method: 'POST',
       body: { action },
       timeoutMs,
@@ -242,18 +344,18 @@ export async function sendBarrierBridgeCommand(action) {
   };
 
   try {
-    return await attemptCommand(COMMAND_TIMEOUT_MS);
+    return await attemptCommand(resolved.url, COMMAND_TIMEOUT_MS);
   } catch (error) {
-    const target = parseLocalBridgeTarget();
+    const target = parseLocalBridgeTarget(resolved.url);
     if (
       isConnectionRefusedError(error) &&
       target.isLocal &&
       existsSync(BRIDGE_SCRIPT_PATH)
     ) {
-      const launched = await ensureStandaloneBridge();
+      const launched = await ensureStandaloneBridge(resolved.url);
       if (launched) {
         try {
-          return await attemptCommand(SPAWN_READY_TIMEOUT_MS);
+          return await attemptCommand(resolved.url, SPAWN_READY_TIMEOUT_MS);
         } catch (retryError) {
           return {
             ok: false,
@@ -284,6 +386,27 @@ export async function sendBarrierBridgeCommand(action) {
           detail: 'Không khởi động được cầu nối Arduino hoặc chưa cắm cổng COM Arduino.',
         },
       };
+    }
+
+    const refreshed = await resolveActiveBridgeUrl({ forceRefresh: true });
+    if (refreshed.url && refreshed.url !== resolved.url) {
+      try {
+        return await attemptCommand(refreshed.url, COMMAND_TIMEOUT_MS);
+      } catch (retryError) {
+        return {
+          ok: false,
+          action,
+          hardware: {
+            bridgeRunning: false,
+            connected: false,
+            port: null,
+            mode: 'offline',
+            barrier: 'UNKNOWN',
+            beep: 'UNKNOWN',
+            detail: `Cầu nối Arduino không phản hồi (${retryError?.message || 'timeout'}).`,
+          },
+        };
+      }
     }
 
     return {
