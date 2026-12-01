@@ -1,4 +1,4 @@
-import { Loader2, Play, ShieldAlert, Square } from 'lucide-react';
+﻿import { Loader2, Play, ShieldAlert, Square } from 'lucide-react';
 
 const STATUS_CONFIG = {
   idle: {
@@ -158,7 +158,7 @@ export default function BarrierStatusCard({
             <strong className="tabular-nums">{remainingSec}s</strong>
           </div>
           <div className="barrier-progress-track" role="progressbar" aria-valuenow={Math.round(progressPercent)} aria-valuemin={0} aria-valuemax={100}>
-            <div className="barrier-progress-fill" style={{ width: `${progressPercent}%` }} />
+            <div className="barrier-progress-fill" style={{ transform: `scaleX(${progressPercent / 100})` }} />
           </div>
         </div>
       ) : (

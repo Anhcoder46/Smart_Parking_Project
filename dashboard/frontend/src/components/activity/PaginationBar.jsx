@@ -32,6 +32,31 @@ export default function PaginationBar({
 
   return (
     <footer className="pagination-bar" aria-label="Phân trang nhật ký hoạt động">
+      <div className="mobile-pager">
+        <button
+          type="button"
+          className="mobile-pager-btn"
+          aria-label="Trang trước"
+          disabled={page <= 1}
+          onClick={() => onPageChange(page - 1)}
+        >
+          <ChevronLeft size={18} />
+        </button>
+        <div className="mobile-pager-info">
+          <strong>Trang {page} / {safeTotalPages}</strong>
+          <span>{numberFormat.format(start)}–{numberFormat.format(end)} / {numberFormat.format(total)} bản ghi</span>
+        </div>
+        <button
+          type="button"
+          className="mobile-pager-btn"
+          aria-label="Trang sau"
+          disabled={page >= safeTotalPages}
+          onClick={() => onPageChange(page + 1)}
+        >
+          <ChevronRight size={18} />
+        </button>
+      </div>
+
       <div className="activity-pagination-left">
         <span className="pagination-summary tabular-nums">
           Hiển thị <strong>{numberFormat.format(start)}–{numberFormat.format(end)}</strong> trên tổng{' '}

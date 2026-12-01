@@ -1,4 +1,5 @@
-import { Calendar, RefreshCw, Search, Trash2, X } from 'lucide-react';
+import { useState } from 'react';
+import { Calendar, RefreshCw, Search, SlidersHorizontal, Trash2, X } from 'lucide-react';
 
 const QUICK_FILTERS = [
   { id: 'all', label: 'Tất cả' },
@@ -31,6 +32,8 @@ export default function ActivityFilterBar({
   onRefresh,
 }) {
   const spinning = loading || isRefreshing;
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const sheetCount = (filters.from ? 1 : 0) + (filters.to ? 1 : 0);
 
   return (
     <section className="activity-filter-card" aria-label="Bộ lọc nhật ký hoạt động">
@@ -75,6 +78,32 @@ export default function ActivityFilterBar({
           </div>
         </div>
 
+        <button
+          type="button"
+          className="filter-open-btn"
+          aria-label="Mở bộ lọc thời gian"
+          onClick={() => setSheetOpen(true)}
+        >
+          <SlidersHorizontal size={18} />
+          <span>Bộ lọc</span>
+          {sheetCount > 0 && <span className="filter-open-badge">{sheetCount}</span>}
+        </button>
+
+        <div className={`filter-sheet${sheetOpen ? ' is-open' : ''}`}>
+          <button
+            type="button"
+            className="filter-sheet-backdrop"
+            aria-label="Đóng bộ lọc"
+            onClick={() => setSheetOpen(false)}
+          />
+          <div className="filter-sheet-panel" role="dialog" aria-label="Bộ lọc thời gian">
+            <div className="filter-sheet-handle" aria-hidden="true" />
+            <div className="filter-sheet-head">
+              <strong>Bộ lọc thời gian</strong>
+              <button type="button" className="filter-sheet-close" aria-label="Đóng" onClick={() => setSheetOpen(false)}>
+                <X size={18} />
+              </button>
+            </div>
         <div className="activity-field">
           <label htmlFor="activity-from-time">Từ thời gian</label>
           <div className={`activity-input-shell ${dateRangeError ? 'activity-input-invalid' : ''}`}>
@@ -127,6 +156,15 @@ export default function ActivityFilterBar({
           >
             <RefreshCw size={16} className={spinning ? 'animate-spin' : ''} />
           </button>
+        </div>
+            <button
+              type="button"
+              className="button button-primary filter-sheet-apply"
+              onClick={() => setSheetOpen(false)}
+            >
+              Xem {numberFormat.format(total ?? 0)} kết quả
+            </button>
+          </div>
         </div>
       </div>
 

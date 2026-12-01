@@ -29,12 +29,25 @@ from ultralytics import YOLO
 # Bỏ qua cảnh báo deprecation nội bộ của torch
 warnings.filterwarnings("ignore", category=UserWarning, module="torch.*")
 
+# Tự dò lại camera khi đổi IP (mDNS / ARP / quét LAN).
+from camera_discovery import CameraTarget, get_shared_discovery
+
 # Thông số cấu hình tập trung tại config.py (khóa bảo mật đọc từ .env).
 from config import (
     BARRIER_BRIDGE_HOST,
     BARRIER_BRIDGE_PORT,
+    CAMERA_1_MAC,
+    CAMERA_1_MDNS,
+    CAMERA_1_ROLE,
     CAMERA_1_URL,
+    CAMERA_2_MAC,
+    CAMERA_2_MDNS,
+    CAMERA_2_ROLE,
     CAMERA_2_URL,
+    CAMERA_AUTO_DISCOVERY,
+    CAMERA_DISCOVERY_AFTER_FAILURES,
+    CAMERA_DISCOVERY_COOLDOWN_SECONDS,
+    CAMERA_DISCOVERY_PROBE_TIMEOUT,
     ENABLE_LOW_LIGHT_ENHANCE,
     ENABLE_CONTOUR_OCR_FALLBACK,
     ESP32_AUTO_SYNC_SETTINGS,
@@ -650,9 +663,17 @@ class SharedFrames:
 class LatestFrameCamera:
     """Read each camera independently and retain only its newest frame."""
 
-    def __init__(self, name: str, url: str, stop_event: threading.Event) -> None:
+    def __init__(
+        self,
+        name: str,
+        url: str,
+        stop_event: threading.Event,
+        discovery_target: CameraTarget | None = None,
+    ) -> None:
         self.name = name
         self.url = url
+        self.initial_url = url
+        self.discovery_target = discovery_target
         self.stop_event = stop_event
         self.lock = threading.Lock()
         self.frame: np.ndarray | None = None
@@ -701,9 +722,39 @@ class LatestFrameCamera:
     def join(self, timeout: float | None = None) -> None:
         self.thread.join(timeout)
 
+    def describe(self) -> dict[str, object]:
+        """Trạng thái không nhạy cảm (không chứa IP) cho endpoint /health/cameras của bridge."""
+        with self.lock:
+            return {
+                "connected": self.connected,
+                "reconnects": self.reconnect_count,
+                "auto_discovery": bool(CAMERA_AUTO_DISCOVERY and self.discovery_target),
+                "ip_changed": self.url != self.initial_url,
+            }
+
+    def _try_rediscover(self) -> bool:
+        """Tìm lại camera khi mất tín hiệu liên tiếp; trả về True nếu đã đổi sang URL mới."""
+        target = self.discovery_target
+        if target is None:
+            return False
+        try:
+            new_url = get_shared_discovery(
+                probe_timeout=CAMERA_DISCOVERY_PROBE_TIMEOUT,
+                cooldown=CAMERA_DISCOVERY_COOLDOWN_SECONDS,
+            ).find(CameraTarget(target.name, self.url, target.role, target.mdns_host, target.mac))
+        except Exception as error:  # noqa: BLE001
+            print(f"[{self.name} DISCOVERY ERROR] {error}")
+            return False
+        if new_url and new_url != self.url:
+            print(f"[{self.name}] Camera đổi IP: {self.url} -> {new_url}. Đang nối lại luồng...")
+            self.url = new_url
+            return True
+        return False
+
     def _capture_loop(self) -> None:
-        source = int(self.url) if self.url.strip().isdigit() else self.url
+        failures = 0  # số lần mất tín hiệu liên tiếp (reset khi nhận được khung hình)
         while not self.stop_event.is_set():
+            source = int(self.url) if self.url.strip().isdigit() else self.url
             capture: cv2.VideoCapture | None = None
             try:
                 if isinstance(source, str):
@@ -724,6 +775,7 @@ class LatestFrameCamera:
                 capture.set(cv2.CAP_PROP_FRAME_WIDTH, FRAME_WIDTH)
                 capture.set(cv2.CAP_PROP_FRAME_HEIGHT, FRAME_HEIGHT)
                 if not capture.isOpened():
+                    failures += 1
                     with self.lock:
                         self.reconnect_count += 1
                     print(
@@ -739,6 +791,7 @@ class LatestFrameCamera:
                     while not self.stop_event.is_set():
                         success, frame = capture.read()
                         if not success or frame is None:
+                            failures += 1
                             with self.lock:
                                 self.reconnect_count += 1
                             print(f"[{self.name}] Mất frame; đang kết nối lại.")
@@ -750,12 +803,14 @@ class LatestFrameCamera:
                                 else cv2.INTER_LINEAR
                             )
                             frame = cv2.resize(frame, (FRAME_WIDTH, FRAME_HEIGHT), interpolation=interp)
+                        failures = 0
                         now = time.monotonic()
                         with self.lock:
                             self.frame = frame
                             self.sequence += 1
                             self._timestamps.append(now)
             except Exception as error:
+                failures += 1
                 with self.lock:
                     self.reconnect_count += 1
                 print(f"[{self.name} CAMERA ERROR] {error}")
@@ -766,6 +821,16 @@ class LatestFrameCamera:
                     self._timestamps.clear()
                 if capture is not None:
                     capture.release()
+
+            if (
+                CAMERA_AUTO_DISCOVERY
+                and isinstance(source, str)
+                and failures >= CAMERA_DISCOVERY_AFTER_FAILURES
+                and not self.stop_event.is_set()
+            ):
+                if self._try_rediscover():
+                    failures = 0
+                    continue
 
             if not self.stop_event.is_set():
                 self.stop_event.wait(RECONNECT_DELAY_SECONDS)
@@ -2736,8 +2801,18 @@ def main() -> None:
     stop_event = threading.Event()
     frames = SharedFrames()
     cameras = [
-        LatestFrameCamera("face", CAMERA_1_URL, stop_event),
-        LatestFrameCamera("plate", CAMERA_2_URL, stop_event),
+        LatestFrameCamera(
+            "face",
+            CAMERA_1_URL,
+            stop_event,
+            CameraTarget("face", CAMERA_1_URL, CAMERA_1_ROLE, CAMERA_1_MDNS, CAMERA_1_MAC),
+        ),
+        LatestFrameCamera(
+            "plate",
+            CAMERA_2_URL,
+            stop_event,
+            CameraTarget("plate", CAMERA_2_URL, CAMERA_2_ROLE, CAMERA_2_MDNS, CAMERA_2_MAC),
+        ),
     ]
     workers = [
         threading.Thread(
@@ -2800,6 +2875,10 @@ def main() -> None:
             port=BARRIER_BRIDGE_PORT,
             mode="dual_camera",
             frame_provider=provide_stream_jpeg,
+            camera_status_provider=lambda: {
+                "face": cameras[0].describe(),
+                "plate": cameras[1].describe(),
+            },
             stream_max_fps=STREAM_MAX_FPS,
         )
         bridge_server.start()

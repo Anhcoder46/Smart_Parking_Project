@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include <WiFi.h>
+#include <ESPmDNS.h>
 #include "esp_camera.h"
 #include "esp_idf_version.h"
 #include "esp_task_wdt.h"
@@ -16,6 +17,7 @@ void setupLedFlash();
 // ============================================================================
 constexpr uint32_t WDT_TIMEOUT_SECONDS = 15;
 constexpr uint32_t WIFI_CONNECT_TIMEOUT_MS = 25000;
+constexpr uint32_t WIFI_STATIC_TIMEOUT_MS = 12000;  // Qua thoi gian nay ma IP tinh chua len -> ve DHCP
 constexpr uint32_t WIFI_CHECK_INTERVAL_MS = 5000;
 constexpr uint32_t WIFI_REBOOT_TIMEOUT_MS = 60000;
 
@@ -23,6 +25,7 @@ static unsigned long last_wifi_check_ms = 0;
 static unsigned long wifi_disconnected_since_ms = 0;
 
 static bool wdt_enabled = false;
+static bool mdns_started = false;
 
 static void initWatchdog() {
 #if ESP_IDF_VERSION_MAJOR >= 5
@@ -54,6 +57,35 @@ static inline void feedWatchdog() {
   }
 }
 
+static bool waitForWiFi(uint32_t timeoutMs) {
+  const uint32_t startedAt = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - startedAt < timeoutMs) {
+    feedWatchdog();
+    delay(300);
+    Serial.print(".");
+  }
+  Serial.println();
+  return WiFi.status() == WL_CONNECTED;
+}
+
+// Ket noi bang DHCP (xoa moi cau hinh IP tinh con sot lai).
+static bool connectDhcp(uint32_t timeoutMs) {
+  WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE);
+  WiFi.setHostname(CAMERA_MDNS_HOSTNAME);  // Router hien thi ten de doc thay vi "espressif"
+  Serial.printf("[WIFI] Dang ket noi '%s' bang DHCP (%s)", CAMERA_WIFI_SSID, CAMERA_ROLE_NAME);
+  WiFi.begin(CAMERA_WIFI_SSID, CAMERA_WIFI_PASSWORD);
+  return waitForWiFi(timeoutMs);
+}
+
+static bool sameSubnet(const IPAddress &a, const IPAddress &b, const IPAddress &mask) {
+  for (int i = 0; i < 4; i++) {
+    if ((a[i] & mask[i]) != (b[i] & mask[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
 static bool connectWiFi() {
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);           // Tat che do tiet kiem dien Wi-Fi (chong giat lag & timeout)
@@ -61,32 +93,70 @@ static bool connectWiFi() {
   WiFi.setTxPower(WIFI_POWER_15dBm);  // Muc 15 dBm: du manh trong nha, giam sut ap (brownout) so voi 19.5 dBm
   esp_wifi_set_ps(WIFI_PS_NONE);  // Tat Power Save o tang ESP-IDF
 
-  if (CAMERA_USE_STATIC_IP) {
-    if (!WiFi.config(CAMERA_STATIC_IP, CAMERA_GATEWAY, CAMERA_SUBNET, CAMERA_PRIMARY_DNS)) {
-      Serial.println("[WIFI WARN] Khong ap dung duoc IP tinh, chuyen sang DHCP.");
-    }
-  }
-
-  Serial.printf("[WIFI] Dang ket noi '%s' (%s)", CAMERA_WIFI_SSID, CAMERA_ROLE_NAME);
-  WiFi.begin(CAMERA_WIFI_SSID, CAMERA_WIFI_PASSWORD);
-
-  const uint32_t startedAt = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - startedAt < WIFI_CONNECT_TIMEOUT_MS) {
-    feedWatchdog();
-    delay(300);
-    Serial.print(".");
-  }
-  Serial.println();
-
-  if (WiFi.status() != WL_CONNECTED) {
+  // Buoc 1: luon vao mang bang DHCP de biet gateway/dai mang that su.
+  if (!connectDhcp(WIFI_CONNECT_TIMEOUT_MS)) {
     Serial.println("[WIFI ERROR] Het thoi gian ket noi Wi-Fi!");
     return false;
   }
 
-  Serial.printf("[WIFI] Da ket noi! IP: %s | RSSI: %d dBm\n",
-                WiFi.localIP().toString().c_str(), WiFi.RSSI());
+  // Buoc 2 (tuy chon): chuyen sang IP tinh neu dung dai mang da cau hinh.
+  if (CAMERA_USE_STATIC_IP) {
+    const IPAddress dhcpIp = WiFi.localIP();
+    const bool sameNetwork =
+        (WiFi.gatewayIP() == CAMERA_GATEWAY) && sameSubnet(dhcpIp, CAMERA_STATIC_IP, CAMERA_SUBNET);
+
+    if (!sameNetwork) {
+      Serial.printf("[WIFI] Mang hien tai (IP %s, gateway %s) khac dai IP tinh cau hinh -> giu DHCP.\n",
+                    dhcpIp.toString().c_str(), WiFi.gatewayIP().toString().c_str());
+    } else if (dhcpIp != CAMERA_STATIC_IP) {
+      Serial.printf("[WIFI] Ap dung IP tinh %s (toi da %u giay)", CAMERA_STATIC_IP.toString().c_str(),
+                    (unsigned)(WIFI_STATIC_TIMEOUT_MS / 1000));
+      WiFi.disconnect(false, false);
+      delay(200);
+      bool staticOk = WiFi.config(CAMERA_STATIC_IP, CAMERA_GATEWAY, CAMERA_SUBNET, CAMERA_PRIMARY_DNS);
+      if (staticOk) {
+        WiFi.setHostname(CAMERA_MDNS_HOSTNAME);
+        WiFi.begin(CAMERA_WIFI_SSID, CAMERA_WIFI_PASSWORD);
+        staticOk = waitForWiFi(WIFI_STATIC_TIMEOUT_MS) && WiFi.localIP() == CAMERA_STATIC_IP;
+      }
+      if (!staticOk) {
+        Serial.println("[WIFI WARN] IP tinh that bai -> quay ve DHCP de khong bi khoa mang.");
+        WiFi.disconnect(false, false);
+        delay(200);
+        if (!connectDhcp(WIFI_CONNECT_TIMEOUT_MS)) {
+          Serial.println("[WIFI ERROR] Khong ket noi lai duoc bang DHCP!");
+          return false;
+        }
+      }
+    }
+  }
+
+  Serial.printf("[WIFI] Da ket noi! IP: %s | GW: %s | RSSI: %d dBm | MAC: %s\n",
+                WiFi.localIP().toString().c_str(), WiFi.gatewayIP().toString().c_str(), WiFi.RSSI(),
+                WiFi.macAddress().c_str());
   wifi_disconnected_since_ms = 0;
   return true;
+}
+
+// Quang ba ten mien noi bo co dinh theo vai tro (parking-cam-entry.local / parking-cam-exit.local).
+static void startMdns() {
+#if CAMERA_USE_MDNS
+  if (mdns_started) {
+    MDNS.end();
+    mdns_started = false;
+  }
+  if (!MDNS.begin(CAMERA_MDNS_HOSTNAME)) {
+    Serial.println("[mDNS WARN] Khong khoi dong duoc mDNS.");
+    return;
+  }
+  const String mac = WiFi.macAddress();
+  MDNS.addService("http", "tcp", 80);
+  MDNS.addService("mjpeg", "tcp", 81);
+  MDNS.addServiceTxt("http", "tcp", "role", CAMERA_ROLE_ID);
+  MDNS.addServiceTxt("http", "tcp", "mac", mac.c_str());
+  mdns_started = true;
+  Serial.printf("[mDNS] Da quang ba: http://%s.local (role=%s)\n", CAMERA_MDNS_HOSTNAME, CAMERA_ROLE_ID);
+#endif
 }
 
 static void maintainWiFi() {
@@ -97,6 +167,10 @@ static void maintainWiFi() {
   last_wifi_check_ms = now;
 
   if (WiFi.status() == WL_CONNECTED) {
+    if (wifi_disconnected_since_ms != 0) {
+      Serial.printf("[WIFI] Da co lai mang! IP: %s\n", WiFi.localIP().toString().c_str());
+      startMdns();  // IP co the da doi -> quang ba lai ten .local
+    }
     wifi_disconnected_since_ms = 0;
     return;
   }
@@ -269,9 +343,12 @@ void setup() {
   }
 
   startCameraServer();
+  startMdns();
 
   Serial.printf("Camera Ready! Web UI: http://%s | Stream: http://%s:81/stream\n",
                 WiFi.localIP().toString().c_str(), WiFi.localIP().toString().c_str());
+  Serial.printf("Ten co dinh: http://%s.local | Stream: http://%s.local:81/stream\n",
+                CAMERA_MDNS_HOSTNAME, CAMERA_MDNS_HOSTNAME);
 }
 
 void loop() {

@@ -343,6 +343,7 @@ class BarrierBridgeServer:
         port: int = BARRIER_BRIDGE_PORT,
         mode: str = "dual_camera",
         frame_provider: Any | None = None,
+        camera_status_provider: Any | None = None,
         stream_max_fps: float = 12.0,
         auth_token: str = BARRIER_BRIDGE_TOKEN,
     ) -> None:
@@ -351,6 +352,7 @@ class BarrierBridgeServer:
         self.port = int(port)
         self.mode = mode
         self.frame_provider = frame_provider
+        self.camera_status_provider = camera_status_provider
         self.stream_max_fps = max(1.0, float(stream_max_fps))
         self.auth_token = str(auth_token or "").strip()
         self.last_activity_at = time.monotonic()
@@ -487,6 +489,20 @@ class BarrierBridgeServer:
                             **status,
                         },
                     )
+                    return
+
+                if parsed.path == "/health/cameras":
+                    # Không cần token và không lộ IP: chỉ cho Dashboard phân biệt
+                    # "Bridge/Tunnel sống nhưng ESP32-S3 CAM mất kết nối" với "Bridge chết".
+                    if bridge.camera_status_provider is None:
+                        self._send_json(503, {"ok": False, "detail": "Chỉ khả dụng khi chạy python main.py."})
+                        return
+                    try:
+                        cameras = bridge.camera_status_provider()
+                    except Exception as error:  # noqa: BLE001
+                        self._send_json(500, {"ok": False, "detail": str(error)})
+                        return
+                    self._send_json(200, {"ok": True, "cameras": cameras})
                     return
 
                 if parsed.path in {"/snapshot/face", "/snapshot/plate"}:

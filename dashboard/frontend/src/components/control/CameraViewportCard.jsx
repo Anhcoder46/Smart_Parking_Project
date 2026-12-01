@@ -12,6 +12,8 @@ const MJPEG_CONNECT_FALLBACK_MS = 4500;
 const SNAPSHOT_POLL_INTERVAL_MS = 250;
 const SNAPSHOT_RETRY_DELAY_MS = 600;
 const SNAPSHOT_MAX_CONSECUTIVE_ERRORS = 3;
+const BRIDGE_HEALTH_POLL_MS = 6000;
+const BRIDGE_HEALTH_TIMEOUT_MS = 4000;
 
 function isMixedContentUrl(url) {
   if (typeof window === 'undefined' || !url) return false;
@@ -55,6 +57,7 @@ export default function CameraViewportCard({
   streamUrl = '',
   snapshotUrl = '',
   onNotify,
+  onRefreshSource,
 }) {
   const [networkState, setNetworkState] = useState('connecting'); // 'connecting' | 'live' | 'error'
   const [transportMode, setTransportMode] = useState('mjpeg'); // 'mjpeg' | 'snapshot'
@@ -62,6 +65,8 @@ export default function CameraViewportCard({
   const [reloadNonce, setReloadNonce] = useState(0);
   const [mirrored, setMirrored] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  // Chẩn đoán 2 tầng: Bridge/Tunnel (máy trạm :5055) và ESP32-S3 CAM (mạch camera trong LAN)
+  const [bridgeHealth, setBridgeHealth] = useState({ state: 'unknown', camera: null }); // 'unknown' | 'ok' | 'down'
 
   const cardRef = useRef(null);
   const imgRef = useRef(null);
@@ -72,6 +77,10 @@ export default function CameraViewportCard({
     [trimmedUrl, snapshotUrl],
   );
   const mixedContentBlocked = isMixedContentUrl(trimmedUrl);
+  const bridgeBaseUrl = useMemo(
+    () => trimmedUrl.replace(/\/stream\/(face|plate)(\?.*)?$/i, ''),
+    [trimmedUrl],
+  );
   const canUseSnapshotFallback = Boolean(
     resolvedSnapshotUrl && !isMixedContentUrl(resolvedSnapshotUrl),
   );
@@ -182,6 +191,47 @@ export default function CameraViewportCard({
     };
   }, [transportMode, canUseSnapshotFallback, resolvedSnapshotUrl, networkState, reloadNonce]);
 
+  // Thăm dò sức khỏe Bridge: bất kỳ phản hồi HTTP nào (kể cả 401/503) nghĩa là Bridge + Tunnel còn sống.
+  // Lỗi mạng/CORS (Tunnel chết, URL trycloudflare cũ, máy trạm tắt) -> 'down'.
+  useEffect(() => {
+    if (!bridgeBaseUrl || !trimmedUrl || mixedContentBlocked) {
+      setBridgeHealth({ state: 'unknown', camera: null });
+      return undefined;
+    }
+
+    let cancelled = false;
+    let timerId = null;
+
+    const check = async () => {
+      const controller = new AbortController();
+      const abortTimer = window.setTimeout(() => controller.abort(), BRIDGE_HEALTH_TIMEOUT_MS);
+      try {
+        const response = await fetch(`${bridgeBaseUrl}/health/cameras`, {
+          signal: controller.signal,
+          cache: 'no-store',
+        });
+        if (cancelled) return;
+        let camera = null;
+        if (response.ok) {
+          const body = await response.json().catch(() => null);
+          camera = body?.cameras?.[role] || null;
+        }
+        setBridgeHealth({ state: 'ok', camera });
+      } catch {
+        if (!cancelled) setBridgeHealth({ state: 'down', camera: null });
+      } finally {
+        window.clearTimeout(abortTimer);
+        if (!cancelled) timerId = window.setTimeout(check, BRIDGE_HEALTH_POLL_MS);
+      }
+    };
+
+    check();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timerId);
+    };
+  }, [bridgeBaseUrl, trimmedUrl, mixedContentBlocked, role, reloadNonce]);
+
   useEffect(() => {
     const handleFsChange = () => {
       setIsFullscreen(document.fullscreenElement === cardRef.current);
@@ -197,7 +247,33 @@ export default function CameraViewportCard({
     return appendQueryParam(trimmedUrl, '_r', reloadNonce);
   }, [trimmedUrl, mixedContentBlocked, transportMode, snapshotSrc, reloadNonce]);
 
+  const cameraOffline = bridgeHealth.state === 'ok' && bridgeHealth.camera?.connected === false;
+
+  const diagnostic = useMemo(() => {
+    if (!trimmedUrl || mixedContentBlocked) return null;
+    if (bridgeHealth.state === 'down') {
+      return {
+        tone: 'is-bridge',
+        title: 'Mất kết nối Python Bridge / Tunnel',
+        text: 'Không gọi được máy trạm (cổng 5055). Kiểm tra "python main.py --headless" và ".\\start_edge_tunnel.ps1". Quick Tunnel đổi URL mỗi lần chạy lại; dùng Named Tunnel để URL cố định.',
+      };
+    }
+    if (cameraOffline) {
+      return {
+        tone: 'is-camera',
+        title: 'ESP32-S3 CAM mất kết nối',
+        text: bridgeHealth.camera?.auto_discovery
+          ? 'Bridge vẫn hoạt động nhưng mạch camera không phát hình. Máy trạm đang tự dò lại IP (mDNS / quét LAN), thường mất vài chục giây.'
+          : 'Bridge vẫn hoạt động nhưng mạch camera không phát hình. Kiểm tra nguồn và Wi-Fi của ESP32-S3 CAM.',
+      };
+    }
+    return null;
+  }, [trimmedUrl, mixedContentBlocked, bridgeHealth, cameraOffline]);
+
   const statusMeta = useMemo(() => {
+    if (networkState === 'live' && cameraOffline) {
+      return { label: 'CAM OFFLINE', tone: 'is-error' };
+    }
     if (networkState === 'live') {
       return { label: 'LIVE', tone: 'is-live' };
     }
@@ -205,7 +281,7 @@ export default function CameraViewportCard({
       return { label: 'ĐANG KẾT NỐI', tone: 'is-connecting' };
     }
     return { label: 'MẤT TÍN HIỆU', tone: 'is-error' };
-  }, [networkState]);
+  }, [networkState, cameraOffline]);
 
   const laneLabel = lane === 'entry' ? 'LỐI VÀO' : 'LỐI RA';
   const footerBadge =
@@ -216,6 +292,8 @@ export default function CameraViewportCard({
       : 'Hướng camera vào biển số xe';
 
   const handleReconnect = () => {
+    // Nạp lại URL tunnel mới nhất (EDGE_TUNNEL_SYNC) rồi mới kết nối lại luồng
+    onRefreshSource?.();
     setReloadNonce((n) => n + 1);
   };
 
@@ -375,6 +453,16 @@ export default function CameraViewportCard({
           />
         )}
 
+        {diagnostic && networkState !== 'error' && (
+          <div className={`cam-diagnostic ${diagnostic.tone}`} role="status">
+            <WifiOff size={14} aria-hidden="true" />
+            <span>
+              <strong>{diagnostic.title}</strong>
+              {diagnostic.text}
+            </span>
+          </div>
+        )}
+
         {networkState === 'connecting' && (
           <div className="cam-overlay cam-overlay-connecting">
             <RefreshCw size={22} className="animate-spin" />
@@ -390,10 +478,12 @@ export default function CameraViewportCard({
             <strong>
               {mixedContentBlocked
                 ? 'Trình duyệt chặn luồng HTTP trên HTTPS'
-                : 'Chưa kết nối được luồng AI Python'}
+                : diagnostic?.title || 'Chưa kết nối được luồng AI Python'}
             </strong>
             <p>
-              {mixedContentBlocked
+              {!mixedContentBlocked && diagnostic
+                ? diagnostic.text
+                : mixedContentBlocked
                 ? 'Trang web đang chạy HTTPS nên trình duyệt chặn luồng nội bộ HTTP. Hãy chạy .\\start_edge_tunnel.ps1 trên máy trạm để tự đồng bộ URL HTTPS lên hệ thống.'
                 : !trimmedUrl
                   ? 'Chưa cấu hình URL luồng AI.'

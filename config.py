@@ -43,8 +43,24 @@ def _project_path(value: str) -> str:
 
 
 # --- Camera -----------------------------------------------------------------
-CAMERA_1_URL = os.getenv("CAMERA_1_URL", "http://10.27.64.62:81/stream")  # Camera khuôn mặt
-CAMERA_2_URL = os.getenv("CAMERA_2_URL", "http://10.27.64.79:81/stream")  # Camera biển số / cổng
+# Mặc định dùng tên mDNS cố định do firmware ESP32-S3 CAM quảng bá (không phụ thuộc IP DHCP).
+# Có thể ghi đè bằng IP cụ thể trong .env; nếu IP đó đổi, cơ chế tự dò (camera_discovery.py) sẽ nối lại.
+CAMERA_1_URL = os.getenv("CAMERA_1_URL", "http://parking-cam-entry.local:81/stream")  # Camera khuôn mặt
+CAMERA_2_URL = os.getenv("CAMERA_2_URL", "http://parking-cam-exit.local:81/stream")  # Camera biển số / cổng
+
+# --- Tự dò lại camera khi đổi IP (mDNS -> ARP theo MAC -> quét subnet) ---------
+CAMERA_AUTO_DISCOVERY = _env_bool("CAMERA_AUTO_DISCOVERY", True)
+CAMERA_1_MDNS = os.getenv("CAMERA_1_MDNS", "parking-cam-entry.local").strip()
+CAMERA_2_MDNS = os.getenv("CAMERA_2_MDNS", "parking-cam-exit.local").strip()
+# Vai trò khai báo trong firmware (CAMERA_ROLE_ENTRY -> "entry", CAMERA_ROLE_EXIT -> "exit").
+CAMERA_1_ROLE = os.getenv("CAMERA_1_ROLE", "entry").strip().lower()
+CAMERA_2_ROLE = os.getenv("CAMERA_2_ROLE", "exit").strip().lower()
+# MAC tùy chọn (AA:BB:CC:DD:EE:FF) để định danh chắc chắn hơn role. Xem MAC ở Serial Monitor hoặc /status.
+CAMERA_1_MAC = os.getenv("CAMERA_1_MAC", "").strip()
+CAMERA_2_MAC = os.getenv("CAMERA_2_MAC", "").strip()
+CAMERA_DISCOVERY_AFTER_FAILURES = max(1, _env_int("CAMERA_DISCOVERY_AFTER_FAILURES", 3))
+CAMERA_DISCOVERY_COOLDOWN_SECONDS = max(5.0, _env_float("CAMERA_DISCOVERY_COOLDOWN_SECONDS", 20.0))
+CAMERA_DISCOVERY_PROBE_TIMEOUT = max(0.1, _env_float("CAMERA_DISCOVERY_PROBE_TIMEOUT", 0.4))
 
 # --- Arduino (barie / còi) ----------------------------------------------------
 SERIAL_PORT = os.getenv("ARDUINO_COM_PORT", "auto")

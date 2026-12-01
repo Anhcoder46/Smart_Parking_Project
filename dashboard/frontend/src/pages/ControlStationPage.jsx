@@ -25,6 +25,22 @@ import { formatLicensePlate } from '../utils/licensePlate.js';
 const BARRIER_OPEN_DURATION_MS = 5000;
 const BARRIER_ALERT_HOLD_MS = 5000;
 
+// Dọn các khóa cache URL luồng/tunnel cũ (nếu có từ bản build trước) để không giữ link chết.
+const STALE_URL_KEY_PATTERN = /(camera|stream|tunnel|bridge).*(url|base|host)/i;
+
+function purgeStaleStreamCache() {
+  if (typeof window === 'undefined') return;
+  for (const store of [window.localStorage, window.sessionStorage]) {
+    try {
+      Object.keys(store)
+        .filter((key) => STALE_URL_KEY_PATTERN.test(key))
+        .forEach((key) => store.removeItem(key));
+    } catch {
+      /* Trình duyệt chặn storage: bỏ qua */
+    }
+  }
+}
+
 const FALLBACK_AI_STREAM_BASE_URL = (
   import.meta.env.VITE_AI_STREAM_URL || 'http://127.0.0.1:5055'
 ).replace(/\/+$/, '');
@@ -501,6 +517,7 @@ export default function ControlStationPage({ realtime, onNavigate, onNotify }) {
               streamUrl={faceAiStreamUrl}
               snapshotUrl={faceSnapshotUrl}
               onNotify={onNotify}
+              onRefreshSource={refresh}
             />
             <CameraViewportCard
               indexLabel="02"
@@ -510,6 +527,7 @@ export default function ControlStationPage({ realtime, onNavigate, onNotify }) {
               streamUrl={plateAiStreamUrl}
               snapshotUrl={plateSnapshotUrl}
               onNotify={onNotify}
+              onRefreshSource={refresh}
             />
           </div>
 

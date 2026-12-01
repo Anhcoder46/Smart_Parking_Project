@@ -12,21 +12,30 @@ import {
   ShieldAlert,
   ShieldCheck,
   UserRound,
+  X,
 } from 'lucide-react';
 import PaginationTable from '../components/PaginationTable.jsx';
+import MobileLogCard from '../components/MobileLogCard.jsx';
 import { formatLicensePlate } from '../utils/licensePlate.js';
 
 const numberFormat = new Intl.NumberFormat('vi-VN');
 const dateFormat = new Intl.DateTimeFormat('vi-VN', { dateStyle: 'short', timeStyle: 'short' });
 
-function MetricCard({ title, value, detail, icon: Icon, color, progress }) {
+function mobileTime(value) {
+  const d = new Date(value);
+  const time = d.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', hour12: false });
+  const date = d.toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit', year: '2-digit' });
+  return `${time} · ${date}`;
+}
+
+function MetricCard({ title, value, detail, icon: Icon, color, progress, pills, wide }) {
   let progressColor = 'bg-blue-600';
   if (color === 'green') progressColor = 'bg-emerald-500';
   if (color === 'violet') progressColor = 'bg-indigo-500';
   if (color === 'amber') progressColor = 'bg-amber-500';
 
   return (
-    <article className="metric-card">
+    <article className={`metric-card${wide ? ' metric-card-wide' : ''}`}>
       <div className="metric-card-header">
         <p>{title}</p>
         <div className={`metric-icon metric-icon-${color}`}>
@@ -34,12 +43,18 @@ function MetricCard({ title, value, detail, icon: Icon, color, progress }) {
         </div>
       </div>
       <strong>{value == null ? '—' : (typeof value === 'number' ? numberFormat.format(value) : value)}</strong>
-      <span>{detail}</span>
+      <span className="metric-detail">{detail}</span>
+      {pills && (
+        <div className="metric-pills">
+          <span className="metric-pill is-entry"><ArrowDownLeft size={13} />{pills[0]} vào</span>
+          <span className="metric-pill is-exit"><ArrowUpRight size={13} />{pills[1]} ra</span>
+        </div>
+      )}
       {progress != null && (
         <div className="occupancy-track" aria-hidden="true">
           <div
             className={`occupancy-fill ${progressColor}`}
-            style={{ width: `${Math.min(100, Math.max(0, progress))}%` }}
+            style={{ transform: `scaleX(${Math.min(100, Math.max(0, progress)) / 100})` }}
           />
         </div>
       )}
@@ -158,6 +173,8 @@ export default function OverviewPage({
       detail: `${numberFormat.format(entryCount)} lượt vào • ${numberFormat.format(exitCount)} lượt ra`,
       icon: ArrowDownLeft,
       color: 'violet',
+      wide: true,
+      pills: [numberFormat.format(entryCount), numberFormat.format(exitCount)],
     },
   ];
 
@@ -171,12 +188,13 @@ export default function OverviewPage({
         <div className="flex items-center gap-3">
           <button
             type="button"
-            className="button button-secondary"
+            className="button button-secondary refresh-btn"
+            aria-label="Làm mới dữ liệu"
             onClick={onRefresh}
             disabled={loading}
           >
             <RefreshCw size={16} className={loading ? 'spin' : ''} />
-            <span>{loading ? 'Đang cập nhật…' : 'Làm mới'}</span>
+            <span className="btn-label">{loading ? 'Đang cập nhật…' : 'Làm mới'}</span>
           </button>
         </div>
       </div>
@@ -263,6 +281,19 @@ export default function OverviewPage({
                 placeholder="Tìm biển số xe..."
                 aria-label="Tìm kiếm biển số trong nhật ký"
               />
+              {searchQuery && (
+                <button
+                  type="button"
+                  className="table-search-clear"
+                  aria-label="Xóa từ khóa"
+                  onClick={(event) => {
+                    event.preventDefault();
+                    setSearchQuery('');
+                  }}
+                >
+                  <X size={14} />
+                </button>
+              )}
             </label>
           </div>
 
@@ -275,7 +306,8 @@ export default function OverviewPage({
             alwaysShow={true}
           >
             {(visible) => (
-              <div className="table-scroll">
+              <>
+              <div className="table-scroll only-desktop">
                 <table className="data-table">
                   <thead>
                     <tr>
@@ -376,6 +408,49 @@ export default function OverviewPage({
                   </tbody>
                 </table>
               </div>
+
+              <div className="only-mobile">
+                {visible.length > 0 ? (
+                  <div className="m-log-list">
+                    {visible.map((log) => {
+                      const authorized = log.is_authorized ?? log.face_match;
+                      const ocr = log.plate_confidence != null ? Number(log.plate_confidence) : null;
+                      return (
+                        <MobileLogCard
+                          key={log.id}
+                          plate={log.license_plate ? formatLicensePlate(log.license_plate) : 'CHƯA RÕ'}
+                          isEntry={log.direction === 'entry'}
+                          timeLabel={mobileTime(log.created_at)}
+                          ocrLabel={ocr != null && !Number.isNaN(ocr) ? `OCR ${ocr.toFixed(0)}%` : null}
+                          ocrTone={ocr >= 85 ? 'high' : ocr < 65 ? 'low' : 'mid'}
+                          status={authorized ? { tone: 'good', label: 'Hợp lệ' } : { tone: 'alert', label: 'Cảnh báo' }}
+                          face={
+                            log.face_match === true
+                              ? { tone: 'good', label: 'Khớp mặt' }
+                              : log.face_match === false
+                                ? { tone: 'alert', label: 'Sai mặt' }
+                                : null
+                          }
+                          onClick={() => onSelect(log)}
+                        />
+                      );
+                    })}
+                  </div>
+                ) : error ? (
+                  <EmptyState
+                    title="Chưa kết nối được máy chủ"
+                    message="Không kết nối được máy chủ API. Nếu backend đang khởi động lại, hãy đợi 30–50 giây rồi thử lại."
+                    onRetry={onRefresh}
+                  />
+                ) : (
+                  <EmptyState
+                    title="Không tìm thấy sự kiện nào"
+                    message={searchQuery ? 'Không có bản ghi nào khớp với biển số tìm kiếm.' : 'Khi xe tiến vào cổng camera, dữ liệu sẽ tự động xuất hiện ở đây.'}
+                    icon={CarFront}
+                  />
+                )}
+              </div>
+              </>
             )}
           </PaginationTable>
         </section>

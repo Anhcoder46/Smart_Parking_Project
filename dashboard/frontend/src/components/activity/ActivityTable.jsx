@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { formatVnDate, formatVnTime } from '../../utils/dateTime.js';
 import { formatLicensePlate } from '../../utils/licensePlate.js';
+import MobileLogCard, { MobileLogSkeleton } from '../MobileLogCard.jsx';
 
 function OcrBadge({ confidence }) {
   if (confidence === null || confidence === undefined) return null;
@@ -155,7 +156,7 @@ export default function ActivityTable({
         </div>
       )}
 
-      <div className="table-scroll">
+      <div className="table-scroll only-desktop">
         <table className="data-table activity-data-table">
           <thead>
             <tr>
@@ -274,6 +275,58 @@ export default function ActivityTable({
             )}
           </tbody>
         </table>
+      </div>
+
+      <div className="only-mobile">
+        {showInitialSkeleton && <MobileLogSkeleton />}
+
+        {!showInitialSkeleton && items.length > 0 && (
+          <div className="m-log-list">
+            {items.map((item) => {
+              const plateLabel = item.license_plate ? formatLicensePlate(item.license_plate) : 'CHƯA RÕ';
+              const ocr = item.plate_confidence != null ? Number(item.plate_confidence) : null;
+              const mismatch = item.control_status === 'face_mismatch' || item.face_match === false;
+              let status = { tone: 'warning', label: 'Cảnh báo' };
+              if (item.is_authorized) status = { tone: 'good', label: 'Hợp lệ' };
+              else if (mismatch) status = { tone: 'alert', label: 'Sai mặt' };
+
+              let face = null;
+              if (item.face_match === true) face = { tone: 'good', label: 'Khớp mặt' };
+              else if (item.face_match === false && status.label !== 'Sai mặt') face = { tone: 'alert', label: 'Sai mặt' };
+
+              return (
+                <MobileLogCard
+                  key={item.id}
+                  plate={plateLabel}
+                  isEntry={item.direction === 'entry'}
+                  timeLabel={`${formatVnTime(item.created_at)} · ${formatVnDate(item.created_at)}`}
+                  ocrLabel={ocr != null && !Number.isNaN(ocr) ? `OCR ${ocr.toFixed(0)}%` : null}
+                  ocrTone={ocr >= 85 ? 'high' : ocr < 65 ? 'low' : 'mid'}
+                  status={status}
+                  face={face}
+                  onClick={() => onSelectItem(item)}
+                />
+              );
+            })}
+          </div>
+        )}
+
+        {!showInitialSkeleton && !items.length && !error && (
+          <div className="empty-state">
+            {hasActiveFilters ? <SearchX size={34} /> : <Inbox size={34} />}
+            <strong>0 lượt phù hợp</strong>
+            <span>
+              {hasActiveFilters
+                ? 'Không có bản ghi nào khớp với điều kiện lọc hiện tại.'
+                : 'Chưa có dữ liệu nhật ký hoạt động được ghi nhận từ hệ thống camera.'}
+            </span>
+            {hasActiveFilters && (
+              <button type="button" className="button button-secondary" onClick={onClearFilters}>
+                Xóa toàn bộ bộ lọc
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

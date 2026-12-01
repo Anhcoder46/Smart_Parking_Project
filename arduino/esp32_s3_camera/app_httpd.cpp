@@ -24,6 +24,7 @@
 #include "sdkconfig.h"
 #include "camera_index.h"
 #include "board_config.h"
+#include "wifi_credentials.h"
 
 #if defined(ARDUINO_ARCH_ESP32) && defined(CONFIG_ARDUHAL_ESP_LOG)
 #include "esp32-hal-log.h"
@@ -460,7 +461,7 @@ static int print_reg(char *p, char *end, sensor_t *s, uint16_t reg, uint32_t mas
 }
 
 static esp_err_t status_handler(httpd_req_t *req) {
-  static char json_response[1024];
+  static char json_response[1536];
 
   sensor_t *s = esp_camera_sensor_get();
   char *p = json_response;
@@ -528,6 +529,14 @@ static esp_err_t status_handler(httpd_req_t *req) {
 #else
   p += snprintf(p, end - p, ",\"led_intensity\":%d", -1);
 #endif
+  // Truong nhan dang cho may tram Python (dat CUOI de khong anh huong giao dien web mac dinh)
+  {
+    const String mac = WiFi.macAddress();
+    const String ip = WiFi.localIP().toString();
+    p += snprintf(p, end - p,
+                  ",\"role\":\"%s\",\"mac\":\"%s\",\"ip\":\"%s\",\"hostname\":\"%s\",\"rssi\":%d",
+                  CAMERA_ROLE_ID, mac.c_str(), ip.c_str(), CAMERA_MDNS_HOSTNAME, (int)WiFi.RSSI());
+  }
   *p++ = '}';
   *p++ = 0;
   httpd_resp_set_type(req, "application/json");

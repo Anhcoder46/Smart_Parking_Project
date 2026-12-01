@@ -28,10 +28,10 @@ import { supabase } from '../../services/supabase.js';
 import ToastNotification from '../ToastNotification.jsx';
 
 const navigation = [
-  { id: 'overview', label: 'Tổng quan bãi đỗ', icon: LayoutDashboard },
-  { id: 'control', label: 'Trạm kiểm soát', icon: Cctv },
-  { id: 'activity', label: 'Nhật ký hoạt động', icon: History },
-  { id: 'settings', label: 'Cài đặt hệ thống', icon: Settings },
+  { id: 'overview', label: 'Tổng quan bãi đỗ', short: 'Tổng quan', tab: 'Tổng quan', icon: LayoutDashboard },
+  { id: 'control', label: 'Trạm kiểm soát', short: 'Trạm kiểm soát', tab: 'Trạm', icon: Cctv },
+  { id: 'activity', label: 'Nhật ký hoạt động', short: 'Nhật ký', tab: 'Nhật ký', icon: History },
+  { id: 'settings', label: 'Cài đặt hệ thống', short: 'Cài đặt', tab: 'Cài đặt', icon: Settings },
 ];
 
 const VALID_PAGES = new Set(navigation.map((item) => item.id));
@@ -109,6 +109,16 @@ export default function DashboardApp({
   const toastTimerRef = useRef(null);
   const notificationErrorShown = useRef(false);
   const headerMenuRef = useRef(null);
+
+  // Khóa cuộn nền khi drawer menu đang mở (mobile)
+  useEffect(() => {
+    if (!mobileNavOpen) return undefined;
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = previous;
+    };
+  }, [mobileNavOpen]);
 
   useEffect(() => {
     const clockTimer = setInterval(() => setCurrentTime(new Date()), 1000);
@@ -284,7 +294,10 @@ export default function DashboardApp({
             <div className="breadcrumb">
               <span>Hệ thống</span>
               <span className="breadcrumb-separator">/</span>
-              <strong>{activeNavigation?.label}</strong>
+              <strong>
+                <span className="label-full">{activeNavigation?.label}</span>
+                <span className="label-short">{activeNavigation?.short}</span>
+              </strong>
             </div>
           </div>
 
@@ -430,6 +443,21 @@ export default function DashboardApp({
           <span><i className={realtime ? 'status-dot status-dot-live' : 'status-dot'} /> {realtime ? 'Đồng bộ cơ sở dữ liệu Supabase' : 'Chưa kết nối realtime'}</span>
         </footer>
       </div>
+
+      <nav className="mobile-tabbar" aria-label="Điều hướng nhanh">
+        {navigation.map(({ id, tab, icon: Icon }) => (
+          <button
+            key={id}
+            type="button"
+            className={`mobile-tab${activePage === id ? ' is-active' : ''}`}
+            aria-current={activePage === id ? 'page' : undefined}
+            onClick={() => navigate(id)}
+          >
+            <span className="mobile-tab-icon"><Icon size={20} strokeWidth={activePage === id ? 2.4 : 2} /></span>
+            <span className="mobile-tab-label">{tab}</span>
+          </button>
+        ))}
+      </nav>
 
       {selectedEvent && <ProfileModal event={selectedEvent} onClose={() => setSelectedEvent(null)} />}
       <ToastNotification toast={toast} onDismiss={() => setToast(null)} />
