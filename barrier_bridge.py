@@ -13,6 +13,8 @@ import argparse
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import socket
+import sys
 import threading
 import time
 from typing import Any
@@ -329,7 +331,7 @@ class StandaloneArduinoController:
 
 
 class _ReusableThreadingHTTPServer(ThreadingHTTPServer):
-    allow_reuse_address = True
+    allow_reuse_address = sys.platform != "win32"
     daemon_threads = True
 
 
@@ -373,6 +375,8 @@ class BarrierBridgeServer:
         bridge = self
 
         class BridgeHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
             def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
                 return
 
@@ -393,11 +397,13 @@ class BarrierBridgeServer:
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Cross-Origin-Resource-Policy", "cross-origin")
                 self.end_headers()
                 self.wfile.write(body)
 
             def do_OPTIONS(self) -> None:  # noqa: N802
                 self.send_response(204)
+                self.send_header("Content-Length", "0")
                 self.send_header("Access-Control-Allow-Origin", "*")
                 self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
                 self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Bridge-Token")
@@ -428,6 +434,7 @@ class BarrierBridgeServer:
                 self.send_header("Content-Length", str(len(jpeg)))
                 self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
                 self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Cross-Origin-Resource-Policy", "cross-origin")
                 self.end_headers()
                 self.wfile.write(jpeg)
 
@@ -442,13 +449,21 @@ class BarrierBridgeServer:
                     )
                     return
 
+                try:
+                    self.request.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                except OSError:
+                    pass
+                self.close_connection = True
+
                 frame_interval = 1.0 / bridge.stream_max_fps
                 self.send_response(200)
                 self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
                 self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
                 self.send_header("Pragma", "no-cache")
                 self.send_header("X-Accel-Buffering", "no")
+                self.send_header("Connection", "close")
                 self.send_header("Access-Control-Allow-Origin", "*")
+                self.send_header("Cross-Origin-Resource-Policy", "cross-origin")
                 self.end_headers()
 
                 try:

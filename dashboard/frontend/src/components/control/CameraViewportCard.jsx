@@ -13,7 +13,7 @@ const SNAPSHOT_POLL_INTERVAL_MS = 250;
 const SNAPSHOT_RETRY_DELAY_MS = 600;
 const SNAPSHOT_MAX_CONSECUTIVE_ERRORS = 3;
 const BRIDGE_HEALTH_POLL_MS = 6000;
-const BRIDGE_HEALTH_TIMEOUT_MS = 4000;
+const BRIDGE_HEALTH_TIMEOUT_MS = 7000;
 
 function isMixedContentUrl(url) {
   if (typeof window === 'undefined' || !url) return false;
@@ -233,6 +233,18 @@ export default function CameraViewportCard({
   }, [bridgeBaseUrl, trimmedUrl, mixedContentBlocked, role, reloadNonce]);
 
   useEffect(() => {
+    if (
+      bridgeHealth.state === 'ok' &&
+      networkState === 'error' &&
+      trimmedUrl &&
+      !mixedContentBlocked
+    ) {
+      setTransportMode(canUseSnapshotFallback ? 'snapshot' : 'mjpeg');
+      setNetworkState('connecting');
+    }
+  }, [bridgeHealth.state, networkState, trimmedUrl, mixedContentBlocked, canUseSnapshotFallback]);
+
+  useEffect(() => {
     const handleFsChange = () => {
       setIsFullscreen(document.fullscreenElement === cardRef.current);
     };
@@ -255,7 +267,7 @@ export default function CameraViewportCard({
       return {
         tone: 'is-bridge',
         title: 'Mất kết nối Python Bridge / Tunnel',
-        text: 'Không gọi được máy trạm (cổng 5055). Kiểm tra "python main.py --headless" và ".\\start_edge_tunnel.ps1". Quick Tunnel đổi URL mỗi lần chạy lại; dùng Named Tunnel để URL cố định.',
+        text: `Không gọi được máy trạm qua ${bridgeBaseUrl}. Đảm bảo 2 cửa sổ "python main.py --headless" và ".\\start_edge_tunnel.ps1" đều đang mở song song.`,
       };
     }
     if (cameraOffline) {

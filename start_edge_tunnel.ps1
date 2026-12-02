@@ -109,6 +109,41 @@ function Sync-TunnelUrlToSupabase {
     return $false
 }
 
+function Wait-TunnelReady {
+    param(
+        [string]$TunnelUrl,
+        [int]$MaxWaitSec = 18
+    )
+
+    $healthUrl = ($TunnelUrl.Trim().TrimEnd("/")) + "/health/cameras"
+    Start-Sleep -Seconds 3
+    $deadline = (Get-Date).AddSeconds([Math]::Max(3, $MaxWaitSec - 3))
+
+    while ((Get-Date) -lt $deadline) {
+        try {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+            $resp = Invoke-WebRequest -UseBasicParsing -UserAgent "SmartParkingEdgeSync/1.0" -Uri $healthUrl -Method Get -TimeoutSec 4
+            if ($resp.StatusCode -eq 200) {
+                Write-Host "[TUNNEL OK] Da xac nhan tunnel thong tuyen qua HTTP/2." -ForegroundColor Green
+                return $true
+            }
+        } catch {
+            $statusCode = $null
+            if ($_.Exception.Response) {
+                try { $statusCode = [int]$_.Exception.Response.StatusCode } catch {}
+            }
+            if ($statusCode -eq 503) {
+                Write-Host "[TUNNEL OK] Da xac nhan tunnel thong tuyen qua HTTP/2." -ForegroundColor Green
+                return $true
+            }
+        }
+        Start-Sleep -Seconds 2
+    }
+
+    Write-Host "[TUNNEL INFO] Tunnel chua phan hoi 200 (co the main.py dang khoi dong) -> van dong bo URL len Supabase." -ForegroundColor Yellow
+    return $false
+}
+
 $cloudflaredExe = Resolve-Cloudflared
 if (-not $cloudflaredExe) {
     Write-Host "[ERROR] Chua tim thay 'cloudflared'." -ForegroundColor Red
@@ -129,31 +164,34 @@ $supabaseUrl = Get-ConfigValue -Key "SUPABASE_URL"
 $serviceKey = Get-ConfigValue -Key "SUPABASE_SERVICE_ROLE_KEY"
 $tunnelToken = Get-ConfigValue -Key "CLOUDFLARE_TUNNEL_TOKEN"
 $publicUrl = Get-ConfigValue -Key "EDGE_TUNNEL_PUBLIC_URL"
+$tunnelProtocol = Get-ConfigValue -Key "CLOUDFLARE_TUNNEL_PROTOCOL" -DefaultValue "http2"
+$edgeIpVersion = Get-ConfigValue -Key "CLOUDFLARE_EDGE_IP_VERSION" -DefaultValue "4"
 
 Write-Host "[INFO] Hay dam bao ban da chay 'python main.py --headless' tren may tram." -ForegroundColor Cyan
+Write-Host "[INFO] GIU CUA SO NAY MO trong suot thoi gian xem camera tren Web (khong dong hoac bam Ctrl+C)." -ForegroundColor Cyan
 
 if ($tunnelToken) {
     if ($publicUrl) {
         Sync-TunnelUrlToSupabase -TunnelUrl $publicUrl -SupabaseUrl $supabaseUrl -ServiceKey $serviceKey | Out-Null
     }
-    Write-Host "[TUNNEL] Dang chay Named Cloudflare Tunnel..." -ForegroundColor Cyan
-    & $cloudflaredExe tunnel run --token $tunnelToken
+    Write-Host "[TUNNEL] Dang chay Named Cloudflare Tunnel (protocol=$tunnelProtocol, ipv$edgeIpVersion)..." -ForegroundColor Cyan
+    & $cloudflaredExe tunnel --protocol $tunnelProtocol --edge-ip-version $edgeIpVersion run --token $tunnelToken
 } else {
     $targetUrl = "http://127.0.0.1:$bridgePort"
-    Write-Host "[TUNNEL] Dang chay Quick Tunnel toi $targetUrl ..." -ForegroundColor Cyan
+    Write-Host "[TUNNEL] Dang chay Quick Tunnel toi $targetUrl (protocol=$tunnelProtocol, ipv$edgeIpVersion)..." -ForegroundColor Cyan
     Write-Host "[AUTO SYNC] Script se tu bat URL 'https://...trycloudflare.com' va dong bo len Supabase." -ForegroundColor Cyan
 
     $lastSyncedUrl = ""
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     try {
-        & $cloudflaredExe tunnel --url $targetUrl 2>&1 | ForEach-Object {
+        & $cloudflaredExe tunnel --protocol $tunnelProtocol --edge-ip-version $edgeIpVersion --url $targetUrl 2>&1 | ForEach-Object {
             $line = $_.ToString()
             Write-Host $line
             if ($line -match "(https://[a-zA-Z0-9-]+\.trycloudflare\.com)") {
                 $detectedUrl = $Matches[1].TrimEnd("/")
-                if ($detectedUrl -and $detectedUrl -ne $lastSyncedUrl) {
-                    Start-Sleep -Seconds 3
+                if ($detectedUrl -and $detectedUrl -ne "https://api.trycloudflare.com" -and $detectedUrl -ne $lastSyncedUrl) {
+                    Wait-TunnelReady -TunnelUrl $detectedUrl -MaxWaitSec 18 | Out-Null
                     $synced = Sync-TunnelUrlToSupabase -TunnelUrl $detectedUrl -SupabaseUrl $supabaseUrl -ServiceKey $serviceKey
                     if ($synced) {
                         $lastSyncedUrl = $detectedUrl
