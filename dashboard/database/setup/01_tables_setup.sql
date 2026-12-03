@@ -23,6 +23,7 @@ create table if not exists public.parking_sessions (
   license_plate text not null,
   recognized_name text,
   face_image_path text not null,
+  exit_face_image_path text,
   time_in timestamptz not null default clock_timestamp(),
   time_out timestamptz,
   status text not null default 'active'

@@ -26,6 +26,9 @@ alter table public.parking_settings
   drop column if exists hourly_rate_vnd;
 
 alter table public.parking_sessions
+  add column if not exists exit_face_image_path text;
+
+alter table public.parking_sessions
   drop constraint if exists parking_sessions_completion_consistency,
   drop column if exists billed_hours,
   drop column if exists hourly_rate_vnd,
@@ -134,9 +137,13 @@ begin
 end;
 $$;
 
+drop function if exists public.parking_check_out(text, numeric);
+
 create or replace function public.parking_check_out(
   p_license_plate text,
-  p_face_confidence numeric
+  p_face_confidence numeric,
+  p_exit_face_image_path text default null,
+  p_plate_confidence numeric default null
 )
 returns jsonb
 language plpgsql
@@ -145,6 +152,11 @@ set search_path = ''
 as $$
 declare
   v_session public.parking_sessions%rowtype;
+  v_clean_plate text;
+  v_norm_plate text;
+  v_face_conf numeric;
+  v_plate_conf numeric;
+  v_exit_image_path text;
   v_time_out timestamptz;
   v_duration bigint;
   v_occupied integer;
@@ -152,9 +164,18 @@ declare
 begin
   perform pg_advisory_xact_lock(981247);
 
+  v_clean_plate := coalesce(trim(p_license_plate), '');
+  v_norm_plate := regexp_replace(upper(v_clean_plate), '[^A-Z0-9]', '', 'g');
+
   select * into v_session
   from public.parking_sessions
-  where license_plate = trim(p_license_plate) and status = 'active'
+  where status = 'active'
+    and (
+      license_plate = v_clean_plate
+      or regexp_replace(upper(license_plate), '[^A-Z0-9]', '', 'g') = v_norm_plate
+    )
+  order by time_in desc
+  limit 1
   for update;
 
   if not found then
@@ -166,13 +187,25 @@ begin
   from public.parking_settings
   where id = true;
 
+  v_face_conf := case
+    when p_face_confidence is null then null
+    else greatest(0, least(100, p_face_confidence))
+  end;
+
+  v_plate_conf := case
+    when p_plate_confidence is null then null
+    else greatest(0, least(100, p_plate_confidence))
+  end;
+
+  v_exit_image_path := nullif(trim(p_exit_face_image_path), '');
   v_time_out := clock_timestamp();
   v_duration := greatest(floor(extract(epoch from (v_time_out - v_session.time_in)))::bigint, 0);
 
   update public.parking_sessions
   set time_out = v_time_out,
       status = 'completed',
-      exit_face_confidence = p_face_confidence,
+      exit_face_confidence = v_face_conf,
+      exit_face_image_path = v_exit_image_path,
       duration_seconds = v_duration
   where id = v_session.id
   returning * into v_session;
@@ -183,7 +216,7 @@ begin
   )
   values (
     v_session.id, 'exit', v_session.license_plate, v_session.recognized_name, true,
-    p_face_confidence, v_session.plate_confidence, true, v_session.face_image_path, v_time_out
+    v_face_conf, coalesce(v_plate_conf, v_session.plate_confidence), true, v_exit_image_path, v_time_out
   );
 
   select count(*) into v_occupied
@@ -196,6 +229,7 @@ begin
     'time_in', v_session.time_in,
     'time_out', v_time_out,
     'duration_seconds', v_duration,
+    'exit_face_image_path', v_exit_image_path,
     'occupied', v_occupied,
     'available', greatest(coalesce(v_capacity, 50) - v_occupied, 0)
   );
@@ -203,9 +237,9 @@ end;
 $$;
 
 revoke all on function public.parking_check_in(text, text, text, numeric, numeric) from public, anon, authenticated;
-revoke all on function public.parking_check_out(text, numeric) from public, anon, authenticated;
+revoke all on function public.parking_check_out(text, numeric, text, numeric) from public, anon, authenticated;
 grant execute on function public.parking_check_in(text, text, text, numeric, numeric) to service_role;
-grant execute on function public.parking_check_out(text, numeric) to service_role;
+grant execute on function public.parking_check_out(text, numeric, text, numeric) to service_role;
 
 create or replace function public.set_updated_at()
 returns trigger

@@ -14,7 +14,13 @@ import {
 import { formatDuration, formatVnDateTimeFull } from '../../utils/dateTime.js';
 import { formatLicensePlate } from '../../utils/licensePlate.js';
 
-function EvidencePhoto({ src, label, onZoom }) {
+function EvidencePhoto({
+  src,
+  label,
+  onZoom,
+  isAlert = false,
+  emptyMessage = 'Không có ảnh khả dụng',
+}) {
   const [broken, setBroken] = useState(false);
 
   useEffect(() => {
@@ -22,7 +28,7 @@ function EvidencePhoto({ src, label, onZoom }) {
   }, [src]);
 
   return (
-    <div className="drawer-evidence-card">
+    <div className={`drawer-evidence-card${isAlert ? ' is-alert' : ''}`}>
       <div className="drawer-evidence-head">
         <span>{label}</span>
         {src && !broken && (
@@ -50,7 +56,7 @@ function EvidencePhoto({ src, label, onZoom }) {
       ) : (
         <div className="drawer-photo-empty">
           <UserRound size={28} />
-          <span>Không có ảnh khả dụng</span>
+          <span>{emptyMessage}</span>
         </div>
       )}
     </div>
@@ -84,9 +90,17 @@ export default function ActivityDetailDrawer({ item, onClose }) {
 
   const isEntry = item.direction === 'entry';
   const plateLabel = item.license_plate ? formatLicensePlate(item.license_plate) : 'CHƯA RÕ';
+  const isMismatch = item.control_status === 'face_mismatch' || item.face_match === false;
+  const isLegacyReused = Boolean(
+    item.is_legacy_reused_image ??
+      (!isEntry &&
+        item.image_path &&
+        item.entry_image_path &&
+        item.image_path === item.entry_image_path),
+  );
   const scanUrl = item.face_image_url || item.image_url || '';
+  const exitScanUrl = isLegacyReused ? '' : scanUrl;
   const entryUrl = item.entry_face_image_url || '';
-  const showSideBySide = !isEntry && Boolean(entryUrl || scanUrl);
 
   const handleCopySession = async () => {
     if (!item.session_id) return;
@@ -165,23 +179,30 @@ export default function ActivityDetailDrawer({ item, onClose }) {
 
             <section className="drawer-section">
               <h3>Ảnh xác thực (parking-images)</h3>
-              {showSideBySide ? (
+              {!isEntry ? (
                 <div className="drawer-compare-grid">
                   <EvidencePhoto
-                    src={entryUrl || scanUrl}
-                    label="Lúc vào (Gốc phiên)"
+                    src={entryUrl}
+                    label="Lúc vào (Chủ xe)"
+                    emptyMessage="Chưa có ảnh lúc vào"
                     onZoom={setLightbox}
                   />
                   <EvidencePhoto
-                    src={scanUrl || entryUrl}
-                    label={scanUrl && entryUrl && scanUrl === entryUrl ? 'Ảnh đối chứng cổng ra' : 'Lúc ra'}
+                    src={exitScanUrl}
+                    label={isMismatch ? 'Lúc ra (Cảnh báo người lạ)' : 'Lúc ra (Ảnh thực tế)'}
+                    isAlert={isMismatch}
+                    emptyMessage={
+                      isLegacyReused
+                        ? 'Bản ghi cũ — chưa tách ảnh cổng ra'
+                        : 'Không lưu được ảnh lúc ra'
+                    }
                     onZoom={setLightbox}
                   />
                 </div>
               ) : (
                 <EvidencePhoto
                   src={scanUrl}
-                  label={isEntry ? 'Ảnh khuôn mặt chụp lúc vào' : 'Ảnh chụp xác thực'}
+                  label="Ảnh khuôn mặt chụp lúc vào"
                   onZoom={setLightbox}
                 />
               )}
@@ -214,7 +235,7 @@ export default function ActivityDetailDrawer({ item, onClose }) {
                 </div>
                 <div>
                   <dt>Cổng kiểm soát</dt>
-                  <dd>{isEntry ? 'Cổng vào (Camera 1)' : 'Cổng ra (Camera 2)'}</dd>
+                  <dd>{isEntry ? 'Lối vào (Check-in)' : 'Lối ra (Check-out)'}</dd>
                 </div>
                 <div>
                   <dt>Trạng thái Barie</dt>

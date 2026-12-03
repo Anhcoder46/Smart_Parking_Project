@@ -11,7 +11,13 @@ import {
 import { formatVnDateTimeFull } from '../../utils/dateTime.js';
 import { formatLicensePlate } from '../../utils/licensePlate.js';
 
-function PhotoPanel({ src, label, timestamp }) {
+function PhotoPanel({
+  src,
+  label,
+  timestamp,
+  isAlert = false,
+  emptyMessage = 'Không có ảnh khả dụng',
+}) {
   const [broken, setBroken] = useState(false);
 
   useEffect(() => {
@@ -19,7 +25,7 @@ function PhotoPanel({ src, label, timestamp }) {
   }, [src]);
 
   return (
-    <div className="scan-lightbox-panel">
+    <div className={`scan-lightbox-panel${isAlert ? ' is-alert' : ''}`}>
       <div className="scan-lightbox-panel-head">
         <span>{label}</span>
         {timestamp && <small className="tabular-nums">{formatVnDateTimeFull(timestamp)}</small>}
@@ -29,7 +35,7 @@ function PhotoPanel({ src, label, timestamp }) {
       ) : (
         <div className="scan-lightbox-empty">
           <UserRound size={32} />
-          <span>Không có ảnh khả dụng</span>
+          <span>{emptyMessage}</span>
         </div>
       )}
     </div>
@@ -52,9 +58,18 @@ export default function ScanLightboxModal({ scan, onClose }) {
 
   const isEntry = scan.direction === 'entry';
   const plateLabel = scan.license_plate ? formatLicensePlate(scan.license_plate) : 'CHƯA RÕ';
+  const isMismatch = scan.control_status === 'face_mismatch' || scan.face_match === false;
+  const isLegacyReused = Boolean(
+    scan.is_legacy_reused_image ??
+      (!isEntry &&
+        scan.image_path &&
+        scan.entry_image_path &&
+        scan.image_path === scan.entry_image_path),
+  );
   const scanUrl = scan.face_image_url || scan.image_url || '';
+  const exitScanUrl = isLegacyReused ? '' : scanUrl;
   const entryUrl = scan.entry_face_image_url || '';
-  const showSideBySide = !isEntry && Boolean(entryUrl) && Boolean(scanUrl);
+  const showSideBySide = !isEntry;
 
   return (
     <div
@@ -102,19 +117,26 @@ export default function ScanLightboxModal({ scan, onClose }) {
             <>
               <PhotoPanel
                 src={entryUrl}
-                label="Ảnh lúc vào (Gốc phiên)"
+                label="Ảnh lúc vào (Chủ xe)"
                 timestamp={scan.session?.time_in}
+                emptyMessage="Chưa có ảnh lúc vào"
               />
               <PhotoPanel
-                src={scanUrl}
-                label={scanUrl === entryUrl ? 'Ảnh đối chứng lúc ra' : 'Ảnh lúc ra'}
+                src={exitScanUrl}
+                label={isMismatch ? 'Ảnh lúc ra (Cảnh báo người lạ)' : 'Ảnh lúc ra (Thực tế)'}
                 timestamp={scan.created_at}
+                isAlert={isMismatch}
+                emptyMessage={
+                  isLegacyReused
+                    ? 'Bản ghi cũ — chưa tách ảnh cổng ra'
+                    : 'Không lưu được ảnh lúc ra'
+                }
               />
             </>
           ) : (
             <PhotoPanel
-              src={scanUrl || entryUrl}
-              label={isEntry ? 'Ảnh xác thực lối vào' : 'Ảnh xác thực lối ra'}
+              src={scanUrl}
+              label="Ảnh xác thực lối vào"
               timestamp={scan.created_at}
             />
           )}

@@ -97,6 +97,12 @@ function enrichParkingLog(row, sessionMap, signedUrlMap, systemLogs) {
   const faceImageUrl = row.image_path ? signedUrlMap.get(row.image_path) || null : null;
   const entryImagePath = session?.face_image_path || null;
   const entryFaceImageUrl = entryImagePath ? signedUrlMap.get(entryImagePath) || null : null;
+  const isLegacyReusedImage = Boolean(
+    row.direction === 'exit' &&
+      row.image_path &&
+      entryImagePath &&
+      row.image_path === entryImagePath,
+  );
 
   return {
     id: row.id,
@@ -113,6 +119,7 @@ function enrichParkingLog(row, sessionMap, signedUrlMap, systemLogs) {
     image_url: faceImageUrl,
     entry_image_path: entryImagePath,
     entry_face_image_url: entryFaceImageUrl,
+    is_legacy_reused_image: isLegacyReusedImage,
     session,
     control_status: resolveControlStatus(row),
     barrier_status: row.is_authorized ? 'OPEN' : 'CLOSED',
@@ -230,7 +237,7 @@ export async function getLiveGateState(_req, res) {
       const { data: sessionsData, error: sessionsError } = await supabaseAdmin
         .from('parking_sessions')
         .select(
-          'id, license_plate, face_image_path, time_in, time_out, status, plate_confidence, entry_face_confidence, exit_face_confidence, duration_seconds',
+          'id, license_plate, face_image_path, exit_face_image_path, time_in, time_out, status, plate_confidence, entry_face_confidence, exit_face_confidence, duration_seconds',
         )
         .in('id', sessionIds);
       if (sessionsError) throw sessionsError;

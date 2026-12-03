@@ -4,6 +4,7 @@ import {
   Camera,
   ShieldAlert,
   ShieldCheck,
+  UserRound,
   ZoomIn,
 } from 'lucide-react';
 import { formatVnTime } from '../../utils/dateTime.js';
@@ -19,18 +20,33 @@ export default function LatestScanCard({
   onRefreshSignedUrls,
 }) {
   const activeScan = tab === 'entry' ? entryScan : exitScan;
+  const isEntry = tab === 'entry';
   const imageSrc = activeScan?.face_image_url || activeScan?.image_url || '';
+  const entryUrl = activeScan?.entry_face_image_url || '';
+  const isMismatch =
+    activeScan?.control_status === 'face_mismatch' || activeScan?.face_match === false;
+  const isLegacyReused = Boolean(
+    activeScan?.is_legacy_reused_image ??
+      (!isEntry &&
+        activeScan?.image_path &&
+        activeScan?.entry_image_path &&
+        activeScan.image_path === activeScan.entry_image_path),
+  );
+  const exitUrl = isLegacyReused ? '' : imageSrc;
 
   const [imgBroken, setImgBroken] = useState(false);
   const [imgLoaded, setImgLoaded] = useState(false);
+  const [entryBroken, setEntryBroken] = useState(false);
+  const [exitBroken, setExitBroken] = useState(false);
   const retriedSrcRef = useRef('');
 
   useEffect(() => {
     setImgBroken(false);
     setImgLoaded(false);
-  }, [imageSrc, tab]);
+    setEntryBroken(false);
+    setExitBroken(false);
+  }, [imageSrc, entryUrl, tab, activeScan?.id]);
 
-  const isEntry = tab === 'entry';
   const titleText = isEntry ? 'Ảnh quét lối vào' : 'Ảnh quét lối ra';
   const emptyHighlightClass = isEntry ? 'is-entry-empty' : 'is-exit-empty';
   const emptyText = isEntry
@@ -40,15 +56,15 @@ export default function LatestScanCard({
   const plateLabel = activeScan?.license_plate
     ? formatLicensePlate(activeScan.license_plate)
     : 'CHƯA RÕ';
-  const hasComparison =
-    !isEntry && Boolean(activeScan?.entry_face_image_url) && Boolean(imageSrc);
+  const hasEntryOrExitCompare = !isEntry && Boolean(activeScan) && Boolean(entryUrl || exitUrl);
+  const hasComparison = !isEntry && Boolean(entryUrl) && Boolean(exitUrl);
 
-  const handleImageError = () => {
-    if (imageSrc && retriedSrcRef.current !== imageSrc) {
-      retriedSrcRef.current = imageSrc;
+  const handleImageError = (failedSrc, setter) => {
+    if (failedSrc && retriedSrcRef.current !== failedSrc) {
+      retriedSrcRef.current = failedSrc;
       onRefreshSignedUrls?.();
     }
-    setImgBroken(true);
+    setter(true);
   };
 
   return (
@@ -83,6 +99,98 @@ export default function LatestScanCard({
 
       {loading && !activeScan ? (
         <div className="latest-scan-skeleton" aria-hidden="true" />
+      ) : hasEntryOrExitCompare ? (
+        <div
+          className={`latest-scan-frame is-compare${isMismatch ? ' is-mismatch' : ''}`}
+          role="button"
+          tabIndex={0}
+          aria-label={`Phóng to ${titleText} của xe ${plateLabel}`}
+          onClick={() => onOpenLightbox(activeScan)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault();
+              onOpenLightbox(activeScan);
+            }
+          }}
+        >
+          <div className="latest-scan-compare-grid">
+            <div className="latest-scan-compare-pane">
+              <span className="latest-scan-pane-tag">Lúc vào</span>
+              {entryUrl && !entryBroken ? (
+                <img
+                  src={entryUrl}
+                  alt={`Ảnh lúc vào - ${plateLabel}`}
+                  loading="lazy"
+                  onError={() => handleImageError(entryUrl, setEntryBroken)}
+                />
+              ) : (
+                <div className="latest-scan-pane-empty">
+                  <UserRound size={20} />
+                  <span>Chưa có ảnh vào</span>
+                </div>
+              )}
+            </div>
+
+            <div className={`latest-scan-compare-pane${isMismatch ? ' is-alert' : ''}`}>
+              <span className={`latest-scan-pane-tag${isMismatch ? ' is-alert' : ''}`}>
+                {isMismatch ? 'Lúc ra · Người lạ' : 'Lúc ra'}
+              </span>
+              {exitUrl && !exitBroken ? (
+                <img
+                  src={exitUrl}
+                  alt={`Ảnh lúc ra - ${plateLabel}`}
+                  loading="lazy"
+                  onError={() => handleImageError(exitUrl, setExitBroken)}
+                />
+              ) : (
+                <div className="latest-scan-pane-empty">
+                  <UserRound size={20} />
+                  <span>{isLegacyReused ? 'Bản ghi cũ' : 'Chưa có ảnh ra'}</span>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="latest-scan-top-actions">
+            {hasComparison && (
+              <span className="scan-compare-pill">
+                <ArrowLeftRight size={12} />
+                <span>Đối chiếu vào ↔ ra</span>
+              </span>
+            )}
+            <span className="scan-zoom-pill">
+              <ZoomIn size={13} />
+              <span>Phóng to</span>
+            </span>
+          </div>
+
+          <div className="latest-scan-overlay">
+            <div className="latest-scan-meta-left">
+              <strong className="scan-plate-mono tabular-nums">{plateLabel}</strong>
+              <span className="scan-meta-sub tabular-nums">
+                {formatVnTime(activeScan.created_at)}
+                {activeScan.plate_confidence != null
+                  ? ` · OCR ${Number(activeScan.plate_confidence).toFixed(0)}%`
+                  : ''}
+              </span>
+            </div>
+
+            <span
+              className={`scan-verdict-badge ${
+                activeScan.is_authorized ? 'is-valid' : 'is-mismatch'
+              }`}
+            >
+              {activeScan.is_authorized ? <ShieldCheck size={12} /> : <ShieldAlert size={12} />}
+              <span>
+                {activeScan.is_authorized
+                  ? 'Hợp lệ'
+                  : activeScan.face_match === false
+                    ? 'Sai mặt'
+                    : 'Cảnh báo'}
+              </span>
+            </span>
+          </div>
+        </div>
       ) : activeScan && imageSrc && !imgBroken ? (
         <div
           className="latest-scan-frame"
@@ -104,16 +212,10 @@ export default function LatestScanCard({
             alt={`${titleText} - ${plateLabel}`}
             loading="lazy"
             onLoad={() => setImgLoaded(true)}
-            onError={handleImageError}
+            onError={() => handleImageError(imageSrc, setImgBroken)}
           />
 
           <div className="latest-scan-top-actions">
-            {hasComparison && (
-              <span className="scan-compare-pill">
-                <ArrowLeftRight size={12} />
-                <span>Đối chiếu vào ↔ ra</span>
-              </span>
-            )}
             <span className="scan-zoom-pill">
               <ZoomIn size={13} />
               <span>Phóng to</span>

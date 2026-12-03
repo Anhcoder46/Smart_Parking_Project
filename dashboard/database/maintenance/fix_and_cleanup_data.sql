@@ -29,6 +29,9 @@ ALTER TABLE public.parking_logs
 ALTER TABLE public.parking_logs
   ADD COLUMN IF NOT EXISTS session_id uuid REFERENCES public.parking_sessions(id) ON DELETE SET NULL;
 
+ALTER TABLE public.parking_sessions
+  ADD COLUMN IF NOT EXISTS exit_face_image_path text;
+
 -- A3. Gắn Trigger tự động cập nhật cột updated_at cho parking_settings
 CREATE OR REPLACE FUNCTION public.set_updated_at()
 RETURNS trigger
@@ -162,9 +165,13 @@ END;
 $$;
 
 -- A6. Chuẩn hóa RPC parking_check_out (hỗ trợ tìm phiên theo cả biển số gốc và biển số chuẩn hóa)
+DROP FUNCTION IF EXISTS public.parking_check_out(text, numeric);
+
 CREATE OR REPLACE FUNCTION public.parking_check_out(
   p_license_plate text,
-  p_face_confidence numeric
+  p_face_confidence numeric,
+  p_exit_face_image_path text DEFAULT NULL,
+  p_plate_confidence numeric DEFAULT NULL
 )
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -176,6 +183,8 @@ DECLARE
   v_clean_plate text;
   v_norm_plate text;
   v_face_conf numeric;
+  v_plate_conf numeric;
+  v_exit_image_path text;
   v_time_out timestamptz;
   v_duration bigint;
   v_occupied integer;
@@ -210,6 +219,12 @@ BEGIN
     ELSE greatest(0, least(100, p_face_confidence))
   END;
 
+  v_plate_conf := CASE
+    WHEN p_plate_confidence IS NULL THEN NULL
+    ELSE greatest(0, least(100, p_plate_confidence))
+  END;
+
+  v_exit_image_path := nullif(trim(p_exit_face_image_path), '');
   v_time_out := clock_timestamp();
   v_duration := greatest(floor(extract(epoch FROM (v_time_out - v_session.time_in)))::bigint, 0);
 
@@ -217,6 +232,7 @@ BEGIN
   SET time_out = v_time_out,
       status = 'completed',
       exit_face_confidence = v_face_conf,
+      exit_face_image_path = v_exit_image_path,
       duration_seconds = v_duration
   WHERE id = v_session.id
   RETURNING * INTO v_session;
@@ -227,7 +243,7 @@ BEGIN
   )
   VALUES (
     v_session.id, 'exit', v_session.license_plate, v_session.recognized_name, true,
-    v_face_conf, v_session.plate_confidence, true, v_session.face_image_path, v_time_out
+    v_face_conf, coalesce(v_plate_conf, v_session.plate_confidence), true, v_exit_image_path, v_time_out
   );
 
   SELECT count(*) INTO v_occupied
@@ -240,6 +256,7 @@ BEGIN
     'time_in', v_session.time_in,
     'time_out', v_time_out,
     'duration_seconds', v_duration,
+    'exit_face_image_path', v_exit_image_path,
     'occupied', v_occupied,
     'available', greatest(coalesce(v_capacity, 50) - v_occupied, 0)
   );
@@ -247,9 +264,9 @@ END;
 $$;
 
 REVOKE ALL ON FUNCTION public.parking_check_in(text, text, text, numeric, numeric) FROM public, anon, authenticated;
-REVOKE ALL ON FUNCTION public.parking_check_out(text, numeric) FROM public, anon, authenticated;
+REVOKE ALL ON FUNCTION public.parking_check_out(text, numeric, text, numeric) FROM public, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.parking_check_in(text, text, text, numeric, numeric) TO service_role;
-GRANT EXECUTE ON FUNCTION public.parking_check_out(text, numeric) TO service_role;
+GRANT EXECUTE ON FUNCTION public.parking_check_out(text, numeric, text, numeric) TO service_role;
 
 -- A7. Bổ sung Index phục vụ lọc nhanh trên trang Nhật ký hoạt động & Trạm kiểm soát
 CREATE INDEX IF NOT EXISTS parking_logs_direction_created_at_idx

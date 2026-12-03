@@ -1638,13 +1638,17 @@ class GateProcessor:
             return "MATCH", display_boxes, min_dist
         return "FACE_MISMATCH", display_boxes, min_dist
 
-    def _capture_entry_face(
+    def _capture_face_crop(
         self,
         frame: np.ndarray,
         detected_boxes: list[tuple[int, int, int, int]] | None = None,
     ) -> tuple[str, list[tuple[int, int, int, int]], bytes | None]:
-        """Bắt và cắt khuôn mặt xe vào bằng OpenCV YuNet."""
-        boxes = detected_boxes if detected_boxes is not None else self.face_engine.detect_and_encode(frame, encode=False)[0]
+        """Bắt và cắt khuôn mặt thực tế tại cổng bằng OpenCV YuNet."""
+        boxes = (
+            detected_boxes
+            if detected_boxes is not None
+            else self.face_engine.detect_and_encode(frame, encode=False)[0]
+        )
         if not boxes:
             return "FACE_NOT_DETECTED", boxes, None
         if len(boxes) != 1:
@@ -1662,8 +1666,36 @@ class GateProcessor:
             return "FACE_NOT_DETECTED", boxes, None
         success, encoded = cv2.imencode(".jpg", crop, [cv2.IMWRITE_JPEG_QUALITY, 90])
         if not success:
-            raise RuntimeError("Không mã hóa được ảnh khuôn mặt lúc xe vào.")
+            raise RuntimeError("Không mã hóa được ảnh khuôn mặt.")
         return "FACE_CAPTURED", boxes, encoded.tobytes()
+
+    def _capture_entry_face(
+        self,
+        frame: np.ndarray,
+        detected_boxes: list[tuple[int, int, int, int]] | None = None,
+    ) -> tuple[str, list[tuple[int, int, int, int]], bytes | None]:
+        """Giữ tương thích ngược: cắt khuôn mặt xe vào qua _capture_face_crop."""
+        return self._capture_face_crop(frame, detected_boxes)
+
+    def _upload_face_image(self, folder: str, face_image: bytes) -> str:
+        """Tải ảnh khuôn mặt lên bucket private parking-images theo thư mục nghiệp vụ."""
+        clean_folder = folder.strip("/")
+        face_path = f"{clean_folder}/{uuid.uuid4().hex}.jpg"
+        self.database.storage.from_("parking-images").upload(
+            path=face_path,
+            file=face_image,
+            file_options={"content-type": "image/jpeg", "upsert": "false"},
+        )
+        return face_path
+
+    def _remove_face_image_safe(self, face_path: str | None) -> None:
+        """Xóa an toàn ảnh mồ côi trên Storage khi bước ghi DB phía sau thất bại."""
+        if not face_path:
+            return
+        try:
+            self.database.storage.from_("parking-images").remove([face_path])
+        except Exception as cleanup_error:
+            print(f"[STORAGE WARNING] Không xóa được ảnh mồ côi {face_path}: {cleanup_error}")
 
     def _find_active_session(self, formatted_plate: str) -> dict[str, Any] | None:
         print("Đang tìm phiên gửi xe trong DB: ", formatted_plate)
@@ -1736,12 +1768,7 @@ class GateProcessor:
         face_image: bytes,
         face_confidence: float,
     ) -> dict[str, Any]:
-        face_path = f"entry-faces/{uuid.uuid4().hex}.jpg"
-        self.database.storage.from_("parking-images").upload(
-            path=face_path,
-            file=face_image,
-            file_options={"content-type": "image/jpeg", "upsert": "false"},
-        )
+        face_path = self._upload_face_image("entry-faces", face_image)
         try:
             response = self.database.rpc(
                 "parking_check_in",
@@ -1754,13 +1781,37 @@ class GateProcessor:
                 },
             ).execute()
         except Exception:
-            try:
-                self.database.storage.from_("parking-images").remove([face_path])
-            except Exception as cleanup_error:
-                print(f"[STORAGE WARNING] Không xóa được ảnh mồ côi {face_path}: {cleanup_error}")
+            self._remove_face_image_safe(face_path)
             raise
         if not response.data:
+            self._remove_face_image_safe(face_path)
             raise RuntimeError("Supabase không trả về kết quả tạo phiên gửi xe.")
+        return response.data
+
+    def _complete_exit_session(
+        self,
+        plate: str,
+        plate_confidence: float,
+        face_image: bytes,
+        face_confidence: float,
+    ) -> dict[str, Any]:
+        exit_face_path = self._upload_face_image("exit-faces", face_image)
+        try:
+            response = self.database.rpc(
+                "parking_check_out",
+                {
+                    "p_license_plate": plate,
+                    "p_face_confidence": round(face_confidence, 2),
+                    "p_exit_face_image_path": exit_face_path,
+                    "p_plate_confidence": round(plate_confidence * 100, 2),
+                },
+            ).execute()
+        except Exception:
+            self._remove_face_image_safe(exit_face_path)
+            raise
+        if not response.data:
+            self._remove_face_image_safe(exit_face_path)
+            raise RuntimeError("Supabase không trả về kết quả đóng phiên gửi xe.")
         return response.data
 
     def _record_denied_exit_log(
@@ -1769,7 +1820,8 @@ class GateProcessor:
         plate_text: str,
         plate_confidence: float,
         face_confidence: float | None,
-    ) -> None:
+        exit_image_path: str | None = None,
+    ) -> bool:
         try:
             self.database.table("parking_logs").insert({
                 "session_id": session.get("id"),
@@ -1779,10 +1831,12 @@ class GateProcessor:
                 "plate_confidence": round(plate_confidence * 100, 2),
                 "face_confidence": round(face_confidence, 2) if face_confidence is not None else None,
                 "is_authorized": False,
-                "image_path": session.get("face_image_path"),
+                "image_path": exit_image_path,
             }).execute()
+            return True
         except Exception as error:
             print(f"[SUPABASE ERROR] Không ghi được log từ chối cổng ra: {error}")
+            return False
 
     def _record_face_mismatch(self, plate_text: str) -> None:
         description = (
@@ -2429,32 +2483,38 @@ class GateProcessor:
                                 "The parking session remains active."
                             )
                         elif scan_verdict == "MATCH":
-                            face_matched = True
-                            face_verified = True
-                            face_display_name = "MATCH"
-                            verdict = "ACCEPTED"
-                            try:
-                                db_session_plate = session.get("license_plate") or target_plate
-                                self.database.rpc(
-                                    "parking_check_out",
-                                    {
-                                        "p_license_plate": db_session_plate,
-                                        "p_face_confidence": round(face_confidence or 0.0, 2),
-                                    },
-                                ).execute()
-                                self.auto_session_lookup_cache.pop(normalize_plate(target_plate), None)
-                                self._evict_session_face_cache(session_id, session_face_path)
-                                if self._open_barrier_once(target_plate):
-                                    access_granted = True
-                                    self.latest_status = f"Face verified for exit: {target_plate} - OPENING"
-                                    print(
-                                        f"[EXIT SUCCESS] {target_plate} matched across face frames "
-                                        f"(mean distance: {dist_str})."
+                            _, _, exit_face_image = self._capture_face_crop(
+                                decision_face_frame, decision_face_boxes
+                            )
+                            if exit_face_image is None:
+                                verdict = "NO_FACE"
+                                self.latest_status = "Exit face crop failed. Please look at the camera."
+                            else:
+                                face_matched = True
+                                face_verified = True
+                                face_display_name = "MATCH"
+                                verdict = "ACCEPTED"
+                                try:
+                                    db_session_plate = session.get("license_plate") or target_plate
+                                    self._complete_exit_session(
+                                        db_session_plate,
+                                        max(plate_confidence, self.locked_plate_conf),
+                                        exit_face_image,
+                                        face_confidence or 0.0,
                                     )
-                            except Exception as error:
-                                verdict = "DATABASE_ERROR"
-                                self.latest_status = f"Check-out failed: {error}"
-                                print(f"[SUPABASE ERROR] Check-out thất bại cho {target_plate}: {error}")
+                                    self.auto_session_lookup_cache.pop(normalize_plate(target_plate), None)
+                                    self._evict_session_face_cache(session_id, session_face_path)
+                                    if self._open_barrier_once(target_plate):
+                                        access_granted = True
+                                        self.latest_status = f"Face verified for exit: {target_plate} - OPENING"
+                                        print(
+                                            f"[EXIT SUCCESS] {target_plate} matched across face frames "
+                                            f"(mean distance: {dist_str})."
+                                        )
+                                except Exception as error:
+                                    verdict = "DATABASE_ERROR"
+                                    self.latest_status = f"Check-out failed: {error}"
+                                    print(f"[SUPABASE ERROR] Check-out thất bại cho {target_plate}: {error}")
                         elif scan_verdict == "FACE_MISMATCH":
                             face_matched = False
                             face_verified = False
@@ -2462,13 +2522,29 @@ class GateProcessor:
                             verdict = "FACE_MISMATCH"
                             self._raise_alarm_once(target_plate)
                             self.latest_status = f"ALERT: Exit face did not match the saved face for {target_plate}."
+                            alert_face_path: str | None = None
+                            try:
+                                _, _, alert_face_image = self._capture_face_crop(
+                                    decision_face_frame, decision_face_boxes
+                                )
+                                if alert_face_image is not None:
+                                    alert_face_path = self._upload_face_image("alert-faces", alert_face_image)
+                            except Exception as upload_error:
+                                print(
+                                    f"[STORAGE WARNING] Không tải được ảnh cảnh báo người lạ cho {target_plate}: "
+                                    f"{upload_error}"
+                                )
+                                alert_face_path = None
                             self._record_face_mismatch(target_plate)
-                            self._record_denied_exit_log(
+                            logged = self._record_denied_exit_log(
                                 session,
                                 target_plate,
                                 max(plate_confidence, self.locked_plate_conf),
                                 face_confidence,
+                                exit_image_path=alert_face_path,
                             )
+                            if not logged and alert_face_path:
+                                self._remove_face_image_safe(alert_face_path)
                             print(
                                 f"[THEFT ALERT] Exit face mismatch confirmed across samples for "
                                 f"{target_plate} (mean distance: {dist_str})."
