@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  ArrowDownLeft,
   ArrowLeftRight,
+  ArrowUpRight,
   Camera,
   ShieldAlert,
   ShieldCheck,
@@ -83,7 +85,8 @@ export default function LatestScanCard({
             className={`latest-scan-tab ${isEntry ? 'is-active is-entry' : ''}`}
             onClick={() => onTabChange('entry')}
           >
-            Lối vào
+            <ArrowDownLeft size={13} aria-hidden="true" />
+            <span>Lối vào</span>
           </button>
           <button
             type="button"
@@ -92,7 +95,8 @@ export default function LatestScanCard({
             className={`latest-scan-tab ${!isEntry ? 'is-active is-exit' : ''}`}
             onClick={() => onTabChange('exit')}
           >
-            Lối ra
+            <ArrowUpRight size={13} aria-hidden="true" />
+            <span>Lối ra</span>
           </button>
         </div>
       </div>

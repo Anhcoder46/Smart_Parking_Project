@@ -163,7 +163,7 @@ export default function ActivityTable({
               <th>Thời gian</th>
               <th>Biển số xe</th>
               <th>Ảnh quét</th>
-              <th>Chiều di chuyển / Cổng</th>
+              <th>Hướng / Cổng</th>
               <th>Kết quả kiểm soát</th>
               <th style={{ width: '84px', textAlign: 'center' }}>Chi tiết</th>
             </tr>

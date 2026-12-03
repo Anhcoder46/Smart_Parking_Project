@@ -107,7 +107,7 @@ export default function ActivityLogsPage({ realtime }) {
         </div>
       )}
 
-      <section className="surface-card" aria-label="Danh sách nhật ký hoạt động">
+      <section className="surface-card activity-table-surface" aria-label="Danh sách nhật ký hoạt động">
         <ActivityTable
           items={items}
           loading={loading}

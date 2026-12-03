@@ -507,7 +507,7 @@ export default function ControlStationPage({ realtime, onNavigate, onNotify }) {
       )}
 
       <div className="control-bento-grid">
-        <div className="control-left-col">
+        <div className="control-primary-area">
           <div className="control-cameras-grid">
             <CameraViewportCard
               indexLabel="01"
@@ -573,7 +573,7 @@ export default function ControlStationPage({ realtime, onNavigate, onNotify }) {
           </section>
         </div>
 
-        <div className="control-right-col">
+        <div className="control-barrier-area">
           <BarrierStatusCard
             state={barrier.state}
             source={barrier.source}
@@ -586,7 +586,18 @@ export default function ControlStationPage({ realtime, onNavigate, onNotify }) {
             onSimulateClose={() => handleManualBarrierAction('close')}
             onSimulateAlert={() => handleManualBarrierAction('alert')}
           />
+        </div>
 
+        <div className="control-feed-area">
+          <LiveEventFeed
+            items={gateState.recentFeed}
+            loading={loading}
+            onSelectItem={setLightboxScan}
+            onViewAll={() => onNavigate?.('activity')}
+          />
+        </div>
+
+        <div className="control-scan-area">
           <LatestScanCard
             tab={scanTab}
             onTabChange={setScanTab}
@@ -595,13 +606,6 @@ export default function ControlStationPage({ realtime, onNavigate, onNotify }) {
             loading={loading}
             onOpenLightbox={setLightboxScan}
             onRefreshSignedUrls={refreshSignedUrls}
-          />
-
-          <LiveEventFeed
-            items={gateState.recentFeed}
-            loading={loading}
-            onSelectItem={setLightboxScan}
-            onViewAll={() => onNavigate?.('activity')}
           />
         </div>
       </div>
