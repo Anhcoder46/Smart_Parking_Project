@@ -3,7 +3,6 @@ import {
   AlertTriangle,
   Bell,
   BellOff,
-  CarFront,
   Cctv,
   ChevronDown,
   CircleUserRound,
@@ -239,7 +238,7 @@ export default function DashboardApp({
       )}
       <aside className={`saas-sidebar${mobileNavOpen ? ' saas-sidebar-open' : ''}`}>
         <div className="brand-lockup">
-          <span className="brand-icon"><CarFront size={22} strokeWidth={2.4} /></span>
+          <span className="brand-icon"><img src="/brand-logo.png" alt="PARKAI Logo" className="brand-logo-img" /></span>
           <span className="brand-copy">
             <strong>SMART PARKING</strong>
             <small>HỆ THỐNG BÃI ĐỖ THÔNG MINH</small>

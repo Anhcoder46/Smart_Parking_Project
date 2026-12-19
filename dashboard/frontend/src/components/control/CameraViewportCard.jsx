@@ -266,8 +266,7 @@ export default function CameraViewportCard({
     if (bridgeHealth.state === 'down') {
       return {
         tone: 'is-bridge',
-        title: 'Mất kết nối Python Bridge / Tunnel',
-        text: `Không gọi được máy trạm qua ${bridgeBaseUrl}. Đảm bảo 2 cửa sổ "python main.py --headless" và ".\\start_edge_tunnel.ps1" đều đang mở song song.`,
+        title: 'Mất kết nối',
       };
     }
     if (cameraOffline) {

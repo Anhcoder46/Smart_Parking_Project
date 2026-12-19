@@ -166,7 +166,7 @@ export default function ControlStationPage({ realtime, onNavigate, onNotify }) {
       state: 'idle',
       source: 'simulation',
       remainingMs: 0,
-      note: 'Thanh chắn đang đóng (điều khiển mô phỏng trên giao diện).',
+      note: 'Thanh chắn đang đóng.',
     });
   }, [clearBarrierTimers]);
 

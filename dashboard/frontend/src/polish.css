@@ -63,7 +63,7 @@ body { font-size: 14px; line-height: 1.5; }
 .sidebar-user-copy strong { font-size: 13.5px; }
 .sidebar-user-copy span { font-size: 12.5px; color: #cbd5e1; }
 .user-avatar { font-size: 12.5px; box-shadow: none; }
-.brand-icon { box-shadow: var(--shadow-md); }
+.brand-icon { box-shadow: 0 6px 16px rgba(6, 182, 212, 0.18), var(--shadow-md); }
 
 /* ---------- Removing colored glow ---------- */
 .button-primary,

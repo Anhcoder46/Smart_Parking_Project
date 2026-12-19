@@ -13,7 +13,7 @@ function expandLocalOrigins(rawOrigins) {
         result.add(parsed.origin);
       }
     } catch {
-      // Keep raw string if not a valid URL
+      // giữ nguyên chuỗi nếu không phải là URL hợp lệ
     }
   }
   return [...result];
